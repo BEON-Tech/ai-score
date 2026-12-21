@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -149,99 +149,121 @@ describe("local git delivery evidence — attribution by edited files", () => {
     assert.ok(!JSON.stringify(session).includes("a.ts"));
     rmSync(repo, { recursive: true, force: true });
   });
+});
 
-  it("still credits a session whose worktree was removed after the merge", async () => {
+describe("local git delivery evidence — folders gone from disk", () => {
+  const SINCE = new Date("2026-06-01T00:00:00Z");
+
+  function tempRepo(t) {
     const repo = realpathSync(mkdtempSync(join(tmpdir(), "ai-score-git-")));
-    const gitIn = (dir, args, env = {}) =>
+    t.after(() => rmSync(repo, { recursive: true, force: true }));
+    const git = (dir, args, env = {}) =>
       execFileSync("git", ["-C", dir, ...args], { env: { ...process.env, ...env }, stdio: "pipe" });
-    gitIn(repo, ["init", "-q", "-b", "main"]);
-    gitIn(repo, ["config", "user.email", "dev@example.com"]);
-    gitIn(repo, ["config", "user.name", "Dev"]);
     const commitAt = (dir, file, iso) => {
       mkdirSync(join(dir, file, ".."), { recursive: true });
       writeFileSync(join(dir, file), iso);
-      gitIn(dir, ["add", file]);
-      gitIn(dir, ["commit", "-q", "-m", "c"], { GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso });
+      git(dir, ["add", file]);
+      git(dir, ["commit", "-q", "-m", "c"], { GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso });
     };
-    commitAt(repo, "README.md", "2026-07-01T08:00:00Z");
+    git(repo, ["init", "-q", "-b", "main"]);
+    git(repo, ["config", "user.email", "dev@example.com"]);
+    git(repo, ["config", "user.name", "Dev"]);
+    commitAt(repo, "README.md", "2026-05-01T08:00:00Z");
+    return { repo, git, commitAt };
+  }
+
+  /** A worktree with one commit to pkg/a.ts, still on disk. */
+  function withWorktree({ repo, git, commitAt }) {
     const worktree = join(repo, ".claude", "worktrees", "feat");
-    gitIn(repo, ["worktree", "add", "-q", worktree, "-b", "feat"]);
+    git(repo, ["worktree", "add", "-q", worktree, "-b", "feat"]);
     commitAt(worktree, "pkg/a.ts", "2026-07-01T09:30:00Z");
     commitAt(repo, "src/other.ts", "2026-07-01T09:40:00Z"); // a neighbour's commit, same hour
-    gitIn(repo, ["merge", "-q", "--no-edit", "feat"], {
-      GIT_AUTHOR_DATE: "2026-07-01T10:00:00Z",
-      GIT_COMMITTER_DATE: "2026-07-01T10:00:00Z",
-    });
-    gitIn(repo, ["worktree", "remove", "--force", worktree]);
+    return worktree;
+  }
 
-    const make = (id, paths) => {
-      const session = {
-        id,
-        startedAt: "2026-07-01T09:00:00Z",
-        endedAt: "2026-07-01T09:35:00Z",
-        outcome: { localCommits: null },
-      };
-      session[CHANGED_FILES] = { paths, complete: true };
-      return session;
-    };
-    const atRoot = make("s1", [join(worktree, "pkg", "a.ts")]);
-    const inSubfolder = make("s2", ["a.ts"]);
-    const nowhere = make("s3", ["a.ts"]);
-    const gone = join(tmpdir(), "ai-score-never-existed", "x");
-    await annotateLocalCommits(
-      [
-        {
-          report: { sessions: [atRoot, inSubfolder, nowhere] },
-          dirs: new Map([
-            ["s1", worktree],
-            ["s2", join(worktree, "pkg")],
-            ["s3", gone],
-          ]),
-        },
-      ],
-      new Date("2026-06-01T00:00:00Z"),
-      () => {},
-    );
-    assert.deepEqual(atRoot.outcome, { localCommits: 1, localCommitsMatch: "files" });
-    assert.deepEqual(inSubfolder.outcome, { localCommits: 1, localCommitsMatch: "files" });
-    assert.deepEqual(nowhere.outcome, { localCommits: null });
-    rmSync(repo, { recursive: true, force: true });
-  });
-
-  it("does not read a removed subfolder's files as files of the repository root", async () => {
-    const repo = realpathSync(mkdtempSync(join(tmpdir(), "ai-score-git-")));
-    const git = (args, env = {}) =>
-      execFileSync("git", ["-C", repo, ...args], {
-        env: { ...process.env, ...env },
-        stdio: "pipe",
-      });
-    git(["init", "-q", "-b", "main"]);
-    git(["config", "user.email", "dev@example.com"]);
-    git(["config", "user.name", "Dev"]);
-    const commitAt = (file, iso) => {
-      mkdirSync(join(repo, file, ".."), { recursive: true });
-      writeFileSync(join(repo, file), iso);
-      git(["add", file]);
-      git(["commit", "-q", "-m", "c"], { GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso });
-    };
-    const folder = join(repo, "packages", "old");
-    commitAt("packages/old/README.md", "2026-07-01T09:30:00Z");
-    commitAt("README.md", "2026-07-01T09:40:00Z"); // same name, another file
-    rmSync(folder, { recursive: true, force: true });
-
+  async function outcomeOf(dir, paths) {
     const session = {
       id: "s1",
       startedAt: "2026-07-01T09:00:00Z",
       endedAt: "2026-07-01T09:35:00Z",
       outcome: { localCommits: null },
     };
-    session[CHANGED_FILES] = { paths: ["README.md"], complete: true };
+    session[CHANGED_FILES] = { paths, complete: true };
     await annotateLocalCommits(
-      [{ report: { sessions: [session] }, dirs: new Map([["s1", folder]]) }],
-      new Date("2026-06-01T00:00:00Z"),
+      [{ report: { sessions: [session] }, dirs: new Map([["s1", dir]]) }],
+      SINCE,
       () => {},
     );
-    assert.deepEqual(session.outcome, { localCommits: 1, localCommitsMatch: "files" });
-    rmSync(repo, { recursive: true, force: true });
+    return session.outcome;
+  }
+
+  const ONE_BY_FILES = { localCommits: 1, localCommitsMatch: "files" };
+
+  it("still credits a session whose worktree was removed after the merge", async (t) => {
+    const fixture = tempRepo(t);
+    const { repo, git } = fixture;
+    const worktree = withWorktree(fixture);
+    git(repo, ["merge", "-q", "--no-edit", "feat"]);
+    git(repo, ["worktree", "remove", "--force", worktree]);
+    assert.deepEqual(await outcomeOf(worktree, [join(worktree, "pkg", "a.ts")]), ONE_BY_FILES);
+    assert.deepEqual(await outcomeOf(join(worktree, "pkg"), ["a.ts"]), ONE_BY_FILES);
+  });
+
+  it("leaves a folder with no repository above it unmeasured", async () => {
+    const gone = join(tmpdir(), "ai-score-never-existed", "x");
+    assert.deepEqual(await outcomeOf(gone, ["a.ts"]), { localCommits: null });
+  });
+
+  it("finds the worktree root when its parent folders were deleted too", async (t) => {
+    const fixture = tempRepo(t);
+    const { repo, commitAt } = fixture;
+    commitAt(repo, ".claude/settings.json", "2026-07-01T08:00:00Z");
+    const worktree = withWorktree(fixture);
+    rmSync(join(repo, ".claude"), { recursive: true, force: true });
+    assert.deepEqual(await outcomeOf(worktree, ["pkg/a.ts"]), ONE_BY_FILES);
+    assert.deepEqual(await outcomeOf(join(worktree, "pkg"), ["a.ts"]), ONE_BY_FILES);
+    assert.deepEqual(await outcomeOf(worktree, ["pkg/never-committed.ts"]), {
+      localCommits: 0,
+      localCommitsMatch: "files",
+    });
+  });
+
+  it("stays null, not zero, when git no longer knows the worktree root", async (t) => {
+    const fixture = tempRepo(t);
+    const { repo, git } = fixture;
+    const worktree = withWorktree(fixture);
+    rmSync(join(repo, ".claude"), { recursive: true, force: true });
+    git(repo, ["worktree", "prune"]);
+    assert.deepEqual(await outcomeOf(worktree, ["pkg/a.ts"]), { localCommits: null });
+  });
+
+  it("does not read a removed subfolder's files as files of the repository root", async (t) => {
+    const { repo, commitAt } = tempRepo(t);
+    commitAt(repo, "packages/old/README.md", "2026-05-02T09:00:00Z"); // before the window
+    commitAt(repo, "packages/kept/index.ts", "2026-05-02T09:00:00Z");
+    commitAt(repo, "README.md", "2026-07-01T09:40:00Z"); // same name, another file
+    rmSync(join(repo, "packages", "old"), { recursive: true, force: true });
+    assert.deepEqual(await outcomeOf(join(repo, "packages", "old"), ["README.md"]), {
+      localCommits: 0,
+      localCommitsMatch: "files",
+    });
+  });
+
+  it("resolves a removed folder that was opened through a symlink", async (t) => {
+    const fixture = tempRepo(t);
+    const { repo, git, commitAt } = fixture;
+    const worktree = withWorktree(fixture);
+    git(repo, ["worktree", "remove", "--force", worktree]);
+    commitAt(repo, "packages/old/README.md", "2026-07-01T09:30:00Z");
+    commitAt(repo, "packages/kept/index.ts", "2026-07-01T09:35:00Z");
+    commitAt(repo, "README.md", "2026-07-01T09:40:00Z");
+    commitAt(repo, "README.md", "2026-07-01T09:50:00Z");
+    rmSync(join(repo, "packages", "old"), { recursive: true, force: true });
+    const link = `${repo}-link`;
+    symlinkSync(repo, link, "junction");
+    t.after(() => rmSync(link, { force: true }));
+    const linked = join(link, ".claude", "worktrees", "feat");
+    assert.deepEqual(await outcomeOf(linked, [join(linked, "pkg", "a.ts")]), ONE_BY_FILES);
+    assert.deepEqual(await outcomeOf(join(link, "packages", "old"), ["README.md"]), ONE_BY_FILES);
   });
 });

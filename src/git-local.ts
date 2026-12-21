@@ -107,12 +107,7 @@ export function repoRelative(changed: ChangedFiles, sessionDir: string, root: st
   const slash = (path: string) => path.replace(/\\/g, "/");
   // git reports the root with symlinks resolved (macOS: /var → /private/var),
   // while harnesses record the folder as the engineer opened it.
-  let realDir = sessionDir;
-  try {
-    realDir = realpathSync(sessionDir);
-  } catch {
-    /* gone since the session — compare as recorded */
-  }
+  const realDir = realLocation(sessionDir);
   const dirPrefix = slash(sessionDir).replace(/\/+$/, "") + "/";
   for (const path of changed.paths) {
     let absolute = isAbsolute(path) ? slash(path) : join(realDir, path);
@@ -127,8 +122,8 @@ export function repoRelative(changed: ChangedFiles, sessionDir: string, root: st
  * Where to look for a session folder that is gone from disk. A worktree is
  * removed once its branch merges, but the repository it belonged to is still
  * there, a few folders up. `existing` is the nearest ancestor still on disk;
- * `removed` is the topmost folder that is gone, which for a worktree is its
- * root. Null when the folder is still there.
+ * `removed` is the topmost folder that is gone, which after `git worktree
+ * remove` is the worktree's root. Null when the folder is still there.
  */
 export function removedDir(dir: string): { existing: string; removed: string } | null {
   if (existsSync(dir)) return null;
@@ -141,14 +136,15 @@ export function removedDir(dir: string): { existing: string; removed: string } |
   return { existing, removed };
 }
 
-/**
- * Whether any of the commits touched a file inside `dir`. Tells a removed
- * subfolder of the repository (its files were committed under its own path)
- * from a removed worktree (never committed as a folder).
- */
-function hasCommitsUnder(repo: { root: string; commits: LocalCommit[] }, dir: string): boolean {
-  const prefix = relative(repo.root, dir).replace(/\\/g, "/") + "/";
-  return repo.commits.some((commit) => commit.files.some((file) => file.startsWith(prefix)));
+/** `dir` with symlinks resolved, as far as it still exists on disk. */
+function realLocation(dir: string): string {
+  const gone = removedDir(dir);
+  try {
+    if (!gone) return realpathSync(dir);
+    return join(realpathSync(gone.existing), relative(gone.existing, dir));
+  } catch {
+    return dir;
+  }
 }
 
 /** Parses `git log --name-only --pretty=format:%x1e%ct` into commits. */
@@ -204,6 +200,85 @@ async function ownCommits(
   return { root, commits: parseCommitLog(log) };
 }
 
+/** What git still knows about folders that are gone from disk. */
+interface RemovedFolders {
+  /** Roots of worktrees deleted by hand, which git lists until it prunes them. */
+  worktrees: string[];
+  /** Files ever committed under the folders; null when git could not say. */
+  committed: string[] | null;
+}
+
+async function lookUpRemoved(root: string, folders: string[]): Promise<RemovedFolders> {
+  const found: RemovedFolders = { worktrees: [], committed: null };
+  try {
+    const list = await git(root, ["worktree", "list", "--porcelain"]);
+    for (const line of list.split("\n")) {
+      const path = line.startsWith("worktree ") ? line.slice("worktree ".length).trim() : "";
+      if (path && !existsSync(path)) found.worktrees.push(path);
+    }
+    // The whole history, not just the report's window: a subfolder may have
+    // been committed long before the session that worked in it.
+    const paths = folders.map((folder) => slashed(relative(root, folder)));
+    const committed: string[] = [];
+    for (let i = 0; i < paths.length; i += 100) {
+      const names = await git(
+        root,
+        [
+          "--literal-pathspecs",
+          "-c",
+          "core.quotePath=false",
+          "log",
+          "--all",
+          "--full-history",
+          "--format=",
+          "--name-only",
+          "--",
+          ...paths.slice(i, i + 100),
+        ],
+        64 * 1024 * 1024,
+      );
+      for (const name of names.split("\n")) if (name) committed.push(name);
+    }
+    found.committed = [...new Set(committed)];
+  } catch {
+    /* committed stays null: nothing is assumed about these folders */
+  }
+  return found;
+}
+
+function slashed(path: string): string {
+  return path.replace(/\\/g, "/");
+}
+
+/**
+ * The edited files of a session whose folder is gone, relative to the root of
+ * the checkout it ran in. `guessed` when git no longer knows that root: the
+ * files may then prove a commit, but finding none proves nothing.
+ */
+function filesOfRemoved(
+  changed: ChangedFiles,
+  dir: string,
+  removed: string,
+  root: string,
+  known: RemovedFolders,
+): { files: Set<string>; guessed: boolean } {
+  const real = slashed(realLocation(dir)) + "/";
+  const worktree = known.worktrees
+    .filter((path) => real.startsWith(slashed(path) + "/"))
+    .sort((a, b) => b.length - a.length)[0];
+  if (worktree) return { files: repoRelative(changed, dir, worktree), guessed: false };
+
+  const files = repoRelative(changed, dir, root);
+  if (!known.committed) return { files, guessed: true };
+  const folder = realLocation(removed);
+  const prefix = slashed(relative(root, folder)) + "/";
+  // Committed under its own path: a plain subfolder of the repository.
+  if (known.committed.some((file) => file.startsWith(prefix))) return { files, guessed: false };
+  // Otherwise most likely a worktree, which mirrored the repository root.
+  for (const file of repoRelative(changed, dir, folder)) files.add(file);
+  return { files, guessed: true };
+}
+
 /**
  * Fills `outcome.localCommits` (and `localCommitsMatch`) for every session
  * whose adapter recorded a working directory. One `git log` per distinct
@@ -241,17 +316,18 @@ export async function annotateLocalCommits(
       verbose(`git: skipping ${gitDir} — not a repository, no git, or no identity`);
       continue;
     }
+    const gone = new Set(bucket.flatMap(({ removed }) => (removed ? [realLocation(removed)] : [])));
+    const known = gone.size > 0 ? await lookUpRemoved(repo.root, [...gone]) : null;
     for (const { session, dir, removed } of bucket) {
       const changed = changedFilesOf(session);
       let edited: { files: Set<string>; complete: boolean } | null = null;
-      if (changed) {
-        const files = repoRelative(changed, dir, repo.root);
-        // A removed worktree mirrored the repository root, so its files are
-        // also tried relative to the worktree itself.
-        if (removed && !hasCommitsUnder(repo, removed)) {
-          for (const file of repoRelative(changed, dir, removed)) files.add(file);
-        }
-        edited = { files, complete: changed.complete };
+      let guessed = false;
+      if (changed && removed && known) {
+        const found = filesOfRemoved(changed, dir, removed, repo.root, known);
+        edited = { files: found.files, complete: changed.complete };
+        guessed = found.guessed;
+      } else if (changed) {
+        edited = { files: repoRelative(changed, dir, repo.root), complete: changed.complete };
       }
       const { count, match } = attributeCommits(
         repo.commits,
@@ -259,6 +335,7 @@ export async function annotateLocalCommits(
         toMs(session.endedAt),
         edited,
       );
+      if (guessed && count === 0 && match !== "time") continue;
       session.outcome.localCommits = count;
       if (count !== null) {
         session.outcome.localCommitsMatch = match;
