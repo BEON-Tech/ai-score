@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { promisify } from "node:util";
 import type { HarnessReport, SessionRecord } from "./types.js";
 import { toMs } from "./util.js";
@@ -23,6 +23,9 @@ const run = promisify(execFile);
  * through the shell names no file) falls back to time alone: any of the
  * author's commits in the repository during the session or within
  * `DELIVERY_SLACK_MS` after it.
+ *
+ * A session's folder may be gone by now, typically a worktree removed after
+ * its branch merged. Git is then asked at the nearest folder still on disk.
  *
  * What is read: `git config user.email` (to attribute commits to this
  * machine's identity, never sent), `git log` timestamps and the file names
@@ -120,6 +123,34 @@ export function repoRelative(changed: ChangedFiles, sessionDir: string, root: st
   return files;
 }
 
+/**
+ * Where to look for a session folder that is gone from disk. A worktree is
+ * removed once its branch merges, but the repository it belonged to is still
+ * there, a few folders up. `existing` is the nearest ancestor still on disk;
+ * `removed` is the topmost folder that is gone, which for a worktree is its
+ * root. Null when the folder is still there.
+ */
+export function removedDir(dir: string): { existing: string; removed: string } | null {
+  if (existsSync(dir)) return null;
+  let removed = dir;
+  let existing = dirname(dir);
+  while (!existsSync(existing) && dirname(existing) !== existing) {
+    removed = existing;
+    existing = dirname(existing);
+  }
+  return { existing, removed };
+}
+
+/**
+ * Whether any of the commits touched a file inside `dir`. Tells a removed
+ * subfolder of the repository (its files were committed under its own path)
+ * from a removed worktree (never committed as a folder).
+ */
+function hasCommitsUnder(repo: { root: string; commits: LocalCommit[] }, dir: string): boolean {
+  const prefix = relative(repo.root, dir).replace(/\\/g, "/") + "/";
+  return repo.commits.some((commit) => commit.files.some((file) => file.startsWith(prefix)));
+}
+
 /** Parses `git log --name-only --pretty=format:%x1e%ct` into commits. */
 export function parseCommitLog(log: string): LocalCommit[] {
   const commits: LocalCommit[] = [];
@@ -176,40 +207,52 @@ async function ownCommits(
 /**
  * Fills `outcome.localCommits` (and `localCommitsMatch`) for every session
  * whose adapter recorded a working directory. One `git log` per distinct
- * directory, sessions bucketed onto it in memory. Directories that fail stay
- * null for their sessions — silent, because "not a repo" and "git not
- * installed" are normal here.
+ * directory still on disk, sessions bucketed onto it in memory. Directories
+ * that fail stay null for their sessions — silent, because "not a repo" and
+ * "git not installed" are normal here.
  */
 export async function annotateLocalCommits(
   entries: Array<{ report: HarnessReport; dirs: Map<string, string> }>,
   since: Date,
   verbose: (message: string) => void,
 ): Promise<void> {
-  const byDir = new Map<string, SessionRecord[]>();
+  // Sessions bucket by the folder git is asked about, so the removed worktrees
+  // of one repository share a single `git log`.
+  const byDir = new Map<string, Array<{ session: SessionRecord; dir: string; removed?: string }>>();
   for (const { report, dirs } of entries) {
     for (const session of report.sessions) {
       const dir = dirs.get(session.id);
       if (!dir) continue;
-      const bucket = byDir.get(dir);
-      if (bucket) bucket.push(session);
-      else byDir.set(dir, [session]);
+      const gone = removedDir(dir);
+      const gitDir = gone?.existing ?? dir;
+      const entry = { session, dir, removed: gone?.removed };
+      const bucket = byDir.get(gitDir);
+      if (bucket) bucket.push(entry);
+      else byDir.set(gitDir, [entry]);
     }
   }
 
   const matched: Record<CommitMatch, number> = { files: 0, "files+time": 0, time: 0 };
-  for (const [dir, sessions] of byDir) {
+  for (const [gitDir, bucket] of byDir) {
     let repo: { root: string; commits: LocalCommit[] };
     try {
-      repo = await ownCommits(dir, since);
+      repo = await ownCommits(gitDir, since);
     } catch {
-      verbose(`git: skipping ${dir} — not a repository, no git, or no identity`);
+      verbose(`git: skipping ${gitDir} — not a repository, no git, or no identity`);
       continue;
     }
-    for (const session of sessions) {
+    for (const { session, dir, removed } of bucket) {
       const changed = changedFilesOf(session);
-      const edited = changed
-        ? { files: repoRelative(changed, dir, repo.root), complete: changed.complete }
-        : null;
+      let edited: { files: Set<string>; complete: boolean } | null = null;
+      if (changed) {
+        const files = repoRelative(changed, dir, repo.root);
+        // A removed worktree mirrored the repository root, so its files are
+        // also tried relative to the worktree itself.
+        if (removed && !hasCommitsUnder(repo, removed)) {
+          for (const file of repoRelative(changed, dir, removed)) files.add(file);
+        }
+        edited = { files, complete: changed.complete };
+      }
       const { count, match } = attributeCommits(
         repo.commits,
         toMs(session.startedAt),

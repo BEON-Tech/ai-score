@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -147,6 +147,101 @@ describe("local git delivery evidence — attribution by edited files", () => {
     assert.deepEqual(session.outcome, { localCommits: 1, localCommitsMatch: "files" });
     assert.deepEqual(timeOnly.outcome, { localCommits: 1, localCommitsMatch: "time" });
     assert.ok(!JSON.stringify(session).includes("a.ts"));
+    rmSync(repo, { recursive: true, force: true });
+  });
+
+  it("still credits a session whose worktree was removed after the merge", async () => {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "ai-score-git-")));
+    const gitIn = (dir, args, env = {}) =>
+      execFileSync("git", ["-C", dir, ...args], { env: { ...process.env, ...env }, stdio: "pipe" });
+    gitIn(repo, ["init", "-q", "-b", "main"]);
+    gitIn(repo, ["config", "user.email", "dev@example.com"]);
+    gitIn(repo, ["config", "user.name", "Dev"]);
+    const commitAt = (dir, file, iso) => {
+      mkdirSync(join(dir, file, ".."), { recursive: true });
+      writeFileSync(join(dir, file), iso);
+      gitIn(dir, ["add", file]);
+      gitIn(dir, ["commit", "-q", "-m", "c"], { GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso });
+    };
+    commitAt(repo, "README.md", "2026-07-01T08:00:00Z");
+    const worktree = join(repo, ".claude", "worktrees", "feat");
+    gitIn(repo, ["worktree", "add", "-q", worktree, "-b", "feat"]);
+    commitAt(worktree, "pkg/a.ts", "2026-07-01T09:30:00Z");
+    commitAt(repo, "src/other.ts", "2026-07-01T09:40:00Z"); // a neighbour's commit, same hour
+    gitIn(repo, ["merge", "-q", "--no-edit", "feat"], {
+      GIT_AUTHOR_DATE: "2026-07-01T10:00:00Z",
+      GIT_COMMITTER_DATE: "2026-07-01T10:00:00Z",
+    });
+    gitIn(repo, ["worktree", "remove", "--force", worktree]);
+
+    const make = (id, paths) => {
+      const session = {
+        id,
+        startedAt: "2026-07-01T09:00:00Z",
+        endedAt: "2026-07-01T09:35:00Z",
+        outcome: { localCommits: null },
+      };
+      session[CHANGED_FILES] = { paths, complete: true };
+      return session;
+    };
+    const atRoot = make("s1", [join(worktree, "pkg", "a.ts")]);
+    const inSubfolder = make("s2", ["a.ts"]);
+    const nowhere = make("s3", ["a.ts"]);
+    const gone = join(tmpdir(), "ai-score-never-existed", "x");
+    await annotateLocalCommits(
+      [
+        {
+          report: { sessions: [atRoot, inSubfolder, nowhere] },
+          dirs: new Map([
+            ["s1", worktree],
+            ["s2", join(worktree, "pkg")],
+            ["s3", gone],
+          ]),
+        },
+      ],
+      new Date("2026-06-01T00:00:00Z"),
+      () => {},
+    );
+    assert.deepEqual(atRoot.outcome, { localCommits: 1, localCommitsMatch: "files" });
+    assert.deepEqual(inSubfolder.outcome, { localCommits: 1, localCommitsMatch: "files" });
+    assert.deepEqual(nowhere.outcome, { localCommits: null });
+    rmSync(repo, { recursive: true, force: true });
+  });
+
+  it("does not read a removed subfolder's files as files of the repository root", async () => {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "ai-score-git-")));
+    const git = (args, env = {}) =>
+      execFileSync("git", ["-C", repo, ...args], {
+        env: { ...process.env, ...env },
+        stdio: "pipe",
+      });
+    git(["init", "-q", "-b", "main"]);
+    git(["config", "user.email", "dev@example.com"]);
+    git(["config", "user.name", "Dev"]);
+    const commitAt = (file, iso) => {
+      mkdirSync(join(repo, file, ".."), { recursive: true });
+      writeFileSync(join(repo, file), iso);
+      git(["add", file]);
+      git(["commit", "-q", "-m", "c"], { GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso });
+    };
+    const folder = join(repo, "packages", "old");
+    commitAt("packages/old/README.md", "2026-07-01T09:30:00Z");
+    commitAt("README.md", "2026-07-01T09:40:00Z"); // same name, another file
+    rmSync(folder, { recursive: true, force: true });
+
+    const session = {
+      id: "s1",
+      startedAt: "2026-07-01T09:00:00Z",
+      endedAt: "2026-07-01T09:35:00Z",
+      outcome: { localCommits: null },
+    };
+    session[CHANGED_FILES] = { paths: ["README.md"], complete: true };
+    await annotateLocalCommits(
+      [{ report: { sessions: [session] }, dirs: new Map([["s1", folder]]) }],
+      new Date("2026-06-01T00:00:00Z"),
+      () => {},
+    );
+    assert.deepEqual(session.outcome, { localCommits: 1, localCommitsMatch: "files" });
     rmSync(repo, { recursive: true, force: true });
   });
 });
