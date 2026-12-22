@@ -175,6 +175,7 @@ export async function parseSession(
       continue;
     }
     const ts = toMs(r.timestamp);
+    workflow.at(ts);
     if (ts !== null) {
       if (firstTs === null || ts < firstTs) firstTs = ts;
       if (lastTs === null || ts > lastTs) lastTs = ts;

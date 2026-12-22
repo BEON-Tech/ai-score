@@ -44,6 +44,13 @@ npx @beon-tech/beoner-ai-score       # sign in with BEON Google if needed, scan,
 Sources marked `node:sqlite` need Node ≥ 22.5; on older Node those harnesses
 report a `skippedReason` and the rest of the scan proceeds.
 
+The scanner reads local Git history, including reflogs, for commits by your
+configured Git email touching files edited in a session. If you also commit
+with another address (such as GitHub noreply), set `AI_SCORE_GIT_EMAILS` to
+a comma-separated list of your additional addresses before scanning. Emails,
+paths and commit IDs stay local. A scan may include dates of code edits in UTC.
+See [WIRE_FORMAT.md](WIRE_FORMAT.md) for coverage and attribution limits.
+
 Codex shares its transcript store between its CLI and desktop app. Claude Code
 does for plain desktop sessions, but its agent mode (Cowork) runs in sandboxes
 that each keep their own `.claude/projects` tree under

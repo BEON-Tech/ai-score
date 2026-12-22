@@ -61,12 +61,71 @@ export function codexDetachedIdFromOutput(output: unknown): string | null {
   return codexText(output).match(/\b(?:session|cell) ID\s+([^\s.]+)/i)?.[1] ?? null;
 }
 
-async function parseSession(
+// Desktop emits the operation inside an exec cell as a completed item. Its
+// wrapper and sometimes the original call are also present in response_item.
+// Index only event kinds and IDs, never command text, output or diffs.
+async function completedItems(file: string) {
+  const kinds = new Set<string>();
+  const ids = new Set<string>();
+  for await (const line of jsonlRecords(file)) {
+    if (!line.ok) continue;
+    const r = line.value as any;
+    if (r?.type !== "event_msg" || r.payload?.type !== "item_completed") continue;
+    const item = r.payload.item;
+    if (typeof item?.type !== "string") continue;
+    kinds.add(item.type);
+    if (typeof item.id === "string") ids.add(item.id);
+  }
+  return { kinds, ids };
+}
+
+function shellCommand(argv: unknown): string | null {
+  if (typeof argv === "string") return argv;
+  if (!Array.isArray(argv) || !argv.every((a) => typeof a === "string")) return null;
+  if (/^(?:.*[/\\])?(?:ba|z|da|fi)?sh$/.test(argv[0]) && /^-[a-z]*c$/.test(argv[1])) {
+    return argv[2] ?? null;
+  }
+  return argv.join(" ");
+}
+
+function fileChanges(workflow: WorkflowTracker, item: any, outcome: ToolOutcome) {
+  for (const [path, change] of Object.entries<any>(item.changes ?? {})) {
+    if (!change || typeof change !== "object") continue;
+    const file_path = change.move_path || path;
+    if (change.type === "update") {
+      // Only hunk bodies are line edits, not the ---/+++ header.
+      const diff = typeof change.unified_diff === "string" ? change.unified_diff : "";
+      const hunks = diff.slice(diff.search(/^@@/m) < 0 ? 0 : diff.search(/^@@/m));
+      workflow.toolCall(
+        "apply_patch",
+        { file_path, input: "*** Update File: " + file_path + "\n" + hunks },
+        null,
+        outcome,
+      );
+    } else if (change.type === "add" || change.type === "delete") {
+      const content = typeof change.content === "string" ? change.content.replace(/\n$/, "") : "";
+      workflow.toolCall(
+        "edit",
+        { file_path, [change.type === "add" ? "new_string" : "old_string"]: content },
+        null,
+        outcome,
+      );
+    }
+  }
+}
+
+export async function parseSession(
   file: string,
   report: HarnessReport,
   ctx: CollectContext,
 ): Promise<SessionRecord | null> {
   const s = newSessionRecord(hash16(basename(file)), "unknown");
+  const native = await completedItems(file);
+  const nativeTools = ["CommandExecution", "FileChange", "McpToolCall"].some((k) =>
+    native.kinds.has(k),
+  );
+  const seen = new Set<string>();
+  let haveMeta = false;
   const prompts = new PromptGauge(s.counts);
   const models = new Set<string>();
   const efforts = new Set<string>();
@@ -101,6 +160,19 @@ async function parseSession(
     turnTools = 0;
   };
 
+  const prompt = (text: string, ts: number | null) => {
+    closeTurn();
+    s.counts.userPrompts++;
+    prompts.add(text);
+    s.agentic.turns++;
+    workflow.humanTurn();
+    turnClock.start(ts);
+  };
+  const countTool = (name: string) => {
+    s.counts.toolCalls++;
+    s.tools[name] = (s.tools[name] ?? 0) + 1;
+    turnTools++;
+  };
   for await (const parsed of jsonlRecords(file)) {
     if (!parsed.ok) {
       report.parseErrors++;
@@ -118,10 +190,14 @@ async function parseSession(
       if (firstTs === null || ts < firstTs) firstTs = ts;
       if (lastTs === null || ts > lastTs) lastTs = ts;
     }
+    workflow.at(ts);
     const p: any = r.payload ?? {};
 
     switch (r.type) {
       case "session_meta": {
+        // Forked histories may include a later copy of the parent header.
+        if (haveMeta) break;
+        haveMeta = true;
         const nativeId = p.id ?? p.session_id;
         if (nativeId) s.id = hash16(String(nativeId));
         if (typeof p.cwd === "string") {
@@ -131,7 +207,7 @@ async function parseSession(
         }
         if (typeof p.cli_version === "string") report.latestVersion = p.cli_version;
         if (p.git) gitRepo = true;
-        if (p.parent_thread_id) s.isSubagent = true;
+        if (p.parent_thread_id || p.source?.subagent) s.isSubagent = true;
         break;
       }
       case "turn_context": {
@@ -149,15 +225,20 @@ async function parseSession(
       case "response_item": {
         switch (p.type) {
           case "message":
-            if (p.role === "assistant") s.counts.assistantMessages++;
+            if (p.role === "assistant" && !native.kinds.has("AgentMessage"))
+              s.counts.assistantMessages++;
             break;
           case "function_call":
           case "custom_tool_call": {
             const name = typeof p.name === "string" ? p.name : "unknown";
             const callId =
               typeof p.call_id === "string" ? p.call_id : typeof p.id === "string" ? p.id : null;
-            s.counts.toolCalls++;
-            s.tools[name] = (s.tools[name] ?? 0) + 1;
+            if (
+              (callId && native.ids.has(callId)) ||
+              (nativeTools && (name === "exec" || name === "wait"))
+            )
+              break;
+            countTool(name);
             workflow.toolCall(name, p.arguments ?? p.input, callId);
             if (callId && ["wait", "write_stdin"].includes(name.toLowerCase())) {
               const processId = codexDetachedIdFromInput(p.arguments ?? p.input);
@@ -166,7 +247,6 @@ async function parseSession(
                 detachedPolls.set(callId, { processId, callId: originalCallId });
               }
             }
-            turnTools++;
             break;
           }
           case "function_call_output":
@@ -197,13 +277,63 @@ async function parseSession(
       }
       case "event_msg": {
         switch (p.type) {
+          case "item_completed": {
+            const item = p.item;
+            if (!item || typeof item.type !== "string") break;
+            if (typeof item.id === "string") {
+              const key = item.type + ":" + item.id;
+              if (seen.has(key)) break;
+              seen.add(key);
+            }
+            const outcome = toolOutcome({ status: item.status, exit_code: item.exit_code });
+            switch (item.type) {
+              case "UserMessage": {
+                const content = Array.isArray(item.content) ? item.content : [];
+                prompt(
+                  content
+                    .filter((part: any) => typeof part?.text === "string")
+                    .map((part: any) => part.text)
+                    .join(" "),
+                  ts,
+                );
+                break;
+              }
+              case "AgentMessage":
+                s.counts.assistantMessages++;
+                break;
+              case "FileChange":
+                countTool("apply_patch");
+                fileChanges(workflow, item, outcome);
+                break;
+              case "CommandExecution": {
+                if (item.source === "user_shell") break;
+                countTool("exec_command");
+                workflow.toolCall(
+                  "exec_command",
+                  { command: shellCommand(item.command), cwd: item.cwd },
+                  null,
+                  outcome,
+                  typeof item.aggregated_output === "string" ? item.aggregated_output : null,
+                );
+                break;
+              }
+              case "McpToolCall": {
+                mcpCalls++;
+                countTool("mcp");
+                workflow.toolCall(
+                  "mcp__" + String(item.tool ?? "unknown"),
+                  undefined,
+                  null,
+                  item.result?.isError === true ? "failure" : outcome,
+                );
+                break;
+              }
+            }
+            break;
+          }
           case "user_message":
-            closeTurn();
-            s.counts.userPrompts++;
-            prompts.add(typeof p.message === "string" ? p.message : "");
-            s.agentic.turns++;
-            workflow.humanTurn();
-            turnClock.start(ts);
+            if (!native.kinds.has("UserMessage"))
+              prompt(typeof p.message === "string" ? p.message : "", ts);
             break;
           case "token_count":
             if (p.info?.total_token_usage) lastTokenTotals = p.info.total_token_usage;
@@ -221,11 +351,11 @@ async function parseSession(
             errors++;
             break;
           case "mcp_tool_call_end": {
+            if (native.kinds.has("McpToolCall")) break;
             mcpCalls++;
             const name = p.action_name ?? p.app_name ?? "unknown";
             s.counts.toolCalls++;
             s.tools[`mcp:${name}`] = (s.tools[`mcp:${name}`] ?? 0) + 1;
-            turnTools++;
             break;
           }
         }
@@ -246,7 +376,8 @@ async function parseSession(
   }
 
   if (lastTs !== null && lastTs < ctx.since.getTime()) return null;
-  if (s.counts.userPrompts === 0 && s.counts.assistantMessages === 0) return null;
+  if (s.counts.userPrompts === 0 && s.counts.assistantMessages === 0 && s.counts.toolCalls === 0)
+    return null;
 
   s.startedAt = toIso(firstTs);
   s.endedAt = toIso(lastTs);
@@ -278,6 +409,7 @@ export const codex: Adapter = {
     const files = (await Promise.all(roots.map((r) => listFilesRecursive(r, ".jsonl")))).flat();
     if (files.length === 0) return report;
     report.detected = true;
+    const included = new Set<string>();
     for (const file of files) {
       report.sessionsScanned++;
       try {
@@ -285,7 +417,8 @@ export const codex: Adapter = {
         if (info.mtimeMs < ctx.since.getTime()) continue;
         ctx.verbose(`codex: parsing ${displayPath(file)}`);
         const session = await parseSession(file, report, ctx);
-        if (session) {
+        if (session && !included.has(session.id)) {
+          included.add(session.id);
           report.sessions.push(session);
           report.sessionsIncluded++;
         }

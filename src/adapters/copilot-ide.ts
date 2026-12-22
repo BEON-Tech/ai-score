@@ -76,6 +76,7 @@ export function foldChatSession(data: any, projectId: string): SessionRecord | n
     // Hidden and system-initiated requests are the editor talking to itself.
     if (req.isHidden === true || req.isSystemInitiated === true) continue;
     const ts = toMs(req.timestamp);
+    workflow.at(ts);
     if (ts !== null) {
       if (firstTs === null || ts < firstTs) firstTs = ts;
       if (lastTs === null || ts > lastTs) lastTs = ts;

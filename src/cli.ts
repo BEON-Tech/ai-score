@@ -241,11 +241,16 @@ async function main(): Promise<void> {
   // Delivery that happened outside the harness — commit scripts, a second
   // terminal — is only visible in local git history. Read-only and offline;
   // only commit counts survive into the payload.
-  await annotateLocalCommits(collected, since, verbose);
+  await annotateLocalCommits(collected, since, verbose, now);
 
   const payload: Payload = {
     schema: "beon.ai-score.v2",
-    client: { name: "@beon-tech/ai-score", version, workflowClassifierVersion: 3 },
+    client: {
+      name: "@beon-tech/ai-score",
+      version,
+      workflowClassifierVersion: 3,
+      evidenceVersion: 2,
+    },
     generatedAt: now.toISOString(),
     window: { days, start: since.toISOString(), end: now.toISOString() },
     engineer: { machineId },
