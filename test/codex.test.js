@@ -114,3 +114,27 @@ it("preserves legacy prompts and raw patch diffs", async (t) => {
   assert.equal(s.outcome.additions, 1);
   assert.equal(s.outcome.deletions, 1);
 });
+
+it("counts a desktop patch once across different IDs and retains earlier raw-only turns", async (t) => {
+  const raw = (id) => [
+    call(id, "apply_patch", "*** Begin Patch\n*** Update File: file.ts\n-old\n+new\n*** End Patch"),
+    record("response_item", {
+      type: "custom_tool_call_output",
+      call_id: id,
+      output: "Script completed",
+    }),
+  ];
+  const s = await parse(t, [
+    record("turn_context", {}),
+    ...raw("legacy"),
+    record("turn_context", {}),
+    ...raw("copy"),
+    item("FileChange", "native", {
+      status: "completed",
+      changes: { "file.ts": { type: "update", unified_diff: "@@ -1 +1 @@\n-old\n+new" } },
+    }),
+  ]);
+  assert.equal(s.counts.toolCalls, 2);
+  assert.equal(s.outcome.additions, 2);
+  assert.equal(s.outcome.deletions, 2);
+});

@@ -44,6 +44,8 @@ interface WorkflowEvent {
   companion?: WorkflowEvent;
   /** Excluded from name-based result matching — its carrier settles it. */
   isCompanion?: boolean;
+  /** A literal shell write followed by commands we could not classify. */
+  opaqueTail?: boolean;
   commitCommand?: boolean;
   pushCommand?: boolean;
   prCommand?: boolean;
@@ -948,9 +950,10 @@ export class WorkflowTracker {
     const shell = SHELL_TOOLS.has(normalized) ? commandFromInput(input) : null;
     const commandText = shell ? stripHeredocs(shell).trim() : "";
     const cwd = (input as { cwd?: unknown } | null)?.cwd;
-    const edits = commandText
+    const writes = commandText
       ? shellEdits(commandText, typeof cwd === "string" ? cwd : this.projectDirValue)
-      : [];
+      : null;
+    const edits = writes?.paths ?? [];
     let classified: Classified | null = edits.length
       ? {
           kind: edits.every(
@@ -978,6 +981,7 @@ export class WorkflowTracker {
     const { chainedVerification, ...bare } = classified;
     const turn = this.turn >= 0 ? this.turn : null;
     const event: WorkflowEvent = { ...bare, outcome: "unknown", turn, name: normalized };
+    if (writes?.opaqueTail) event.opaqueTail = true;
     if (commandText) {
       const masked = commandText.replace(/"[^"]*"|'[^']*'/g, "Q");
       // A multiline script can mask the command's exit status. In this case
@@ -1135,7 +1139,11 @@ export class WorkflowTracker {
     return {
       paths: [...this.changedFiles],
       firstEdit: this.firstEdit,
-      complete: mutations.every((event) => (event.targets?.length ?? 0) > 0),
+      // A known prefix can establish a positive match. An opaque suffix
+      // may have edited additional files, so no match cannot establish zero.
+      complete:
+        mutations.every((event) => (event.targets?.length ?? 0) > 0) &&
+        !this.events.some((event) => event.opaqueTail && event.outcome !== "not-run"),
     };
   }
 
@@ -1204,6 +1212,7 @@ export class WorkflowTracker {
       (event) =>
         event.outcome !== "not-run" &&
         ((event.kind === "mutation" && event.outcome === "unknown") ||
+          event.opaqueTail === true ||
           event.kind === "unknown-shell" ||
           event.kind === "unknown-tool"),
     );
@@ -1304,7 +1313,12 @@ export class WorkflowTracker {
     let delivery: WorkflowDelivery = "unknown";
     if (deliveryEvents.some((event) => event.outcome === "success")) delivery = "observed";
     else if (deliveryEvents.some((event) => event.outcome === "unknown")) delivery = "unknown";
-    else if (this.options.deliveryObservation && !this.unknownShellCall) delivery = "not-observed";
+    else if (
+      this.options.deliveryObservation &&
+      !this.unknownShellCall &&
+      !events.some((event) => event.opaqueTail && event.outcome !== "not-run")
+    )
+      delivery = "not-observed";
 
     return {
       // v2: agent-state writes (memory notes, scratchpads, harness config)

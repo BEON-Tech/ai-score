@@ -67,16 +67,22 @@ export function codexDetachedIdFromOutput(output: unknown): string | null {
 async function completedItems(file: string) {
   const kinds = new Set<string>();
   const ids = new Set<string>();
+  // A desktop patch and its response copy can use different identifiers.
+  // Keep raw patches in older turns of a session resumed on desktop.
+  const patchTurns = new Set<number>();
+  let turn = 0;
   for await (const line of jsonlRecords(file)) {
     if (!line.ok) continue;
     const r = line.value as any;
+    if (r?.type === "turn_context") turn++;
     if (r?.type !== "event_msg" || r.payload?.type !== "item_completed") continue;
     const item = r.payload.item;
     if (typeof item?.type !== "string") continue;
     kinds.add(item.type);
+    if (item.type === "FileChange") patchTurns.add(turn);
     if (typeof item.id === "string") ids.add(item.id);
   }
-  return { kinds, ids };
+  return { kinds, ids, patchTurns };
 }
 
 function shellCommand(argv: unknown): string | null {
@@ -126,6 +132,7 @@ export async function parseSession(
   );
   const seen = new Set<string>();
   let haveMeta = false;
+  let turn = 0;
   const prompts = new PromptGauge(s.counts);
   const models = new Set<string>();
   const efforts = new Set<string>();
@@ -211,6 +218,7 @@ export async function parseSession(
         break;
       }
       case "turn_context": {
+        turn++;
         if (typeof p.model === "string") {
           currentModel = p.model;
           models.add(p.model);
@@ -235,6 +243,7 @@ export async function parseSession(
               typeof p.call_id === "string" ? p.call_id : typeof p.id === "string" ? p.id : null;
             if (
               (callId && native.ids.has(callId)) ||
+              (name === "apply_patch" && native.patchTurns.has(turn)) ||
               (nativeTools && (name === "exec" || name === "wait"))
             )
               break;

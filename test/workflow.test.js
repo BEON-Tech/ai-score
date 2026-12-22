@@ -931,6 +931,20 @@ describe("delivery evidence and opaque commands", () => {
     assert.equal(t.finish().delivery, "unknown");
   });
 
+  it("keeps a literal write but leaves a script tail unmeasured", () => {
+    const t = tracker();
+    t.toolCall(
+      "Bash",
+      { command: "echo x > src/f.ts && git add -A && ./commit.sh" },
+      "sh",
+      "success",
+    );
+    assert.equal(t.finish().codeChange, "success");
+    assert.equal(t.finish().delivery, "unknown");
+    assert.deepEqual(t.changedFileSet().paths, ["src/f.ts"]);
+    assert.equal(t.changedFileSet().complete, false);
+  });
+
   it("keeps delivery unknown when a shell command's text is unreadable", () => {
     const t = tracker();
     t.humanTurn();
