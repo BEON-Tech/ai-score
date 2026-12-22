@@ -46,20 +46,31 @@ export function attributeCommits(
   commits: LocalCommit[],
   start: number | null,
   end: number | null,
-  edited: { files: Set<string>; complete: boolean; firstEdit?: Map<string, number> } | null,
+  edited: {
+    files: Set<string>;
+    complete: boolean;
+    firstEdit?: Map<string, number>;
+    nextEdit?: Map<string, number>;
+  } | null,
 ): number | null {
   if (!edited?.files.size || start === null || end === null || end < start) return null;
-  const count = commits.filter(
-    (commit) =>
-      commit.time <= end + DELIVERY_FILES_WINDOW_MS &&
-      commit.files.some(
-        (file) =>
-          edited.files.has(file) &&
-          // Git stores seconds, harnesses record milliseconds.
-          commit.time + 999 >= (edited.firstEdit?.get(file) ?? start),
-      ),
-  ).length;
-  return count || edited.complete ? count : null;
+  let ambiguous = false;
+  const count = commits.filter((commit) => {
+    if (commit.time > end + DELIVERY_FILES_WINDOW_MS) return false;
+    return commit.files.some((file) => {
+      // Git stores seconds, harnesses record milliseconds.
+      if (!edited.files.has(file) || commit.time + 999 < (edited.firstEdit?.get(file) ?? start))
+        return false;
+      // After another session edits the same file the later commit cannot
+      // be assigned to this session on that path alone.
+      if (commit.time + 999 >= (edited.nextEdit?.get(file) ?? Infinity)) {
+        ambiguous = true;
+        return false;
+      }
+      return true;
+    });
+  }).length;
+  return count || (edited.complete && !ambiguous) ? count : null;
 }
 
 /**
@@ -125,7 +136,7 @@ async function git(dir: string, args: string[], maxBuffer = 4 * 1024 * 1024): Pr
 async function ownCommits(
   dir: string,
   since: Date,
-): Promise<{ root: string; commits: LocalCommit[] }> {
+): Promise<{ root: string; commits: LocalCommit[]; complete: boolean }> {
   const email = await git(dir, ["config", "user.email"]).catch(() => "");
   const emails = new Set(
     [email, ...(process.env.AI_SCORE_GIT_EMAILS ?? "").split(",")]
@@ -145,7 +156,7 @@ async function ownCommits(
     "HEAD",
   ]);
   const revisions = [...new Set(heads.split("\n").filter((id) => /^[a-f0-9]{40,64}$/.test(id)))];
-  if (heads.trim().split("\n").length >= 1000) throw new Error("truncated reflog");
+  const truncated = heads.trim().split("\n").length >= 1000;
   const log = await git(
     dir,
     [
@@ -172,8 +183,7 @@ async function ownCommits(
     64 * 1024 * 1024,
   );
   const commits = parseCommitLog(log);
-  if (commits.length > 20000) throw new Error("truncated history");
-  return { root, commits };
+  return { root, commits, complete: !truncated && commits.length <= 20000 };
 }
 
 /** Resolve the repo actually edited, including a sibling or linked worktree.
@@ -194,6 +204,22 @@ export async function annotateLocalCommits(
   verbose: (message: string) => void,
   now = new Date(),
 ): Promise<void> {
+  // A different session can start during the attribution grace period.
+  // Index timestamps only, scoped to the same absolute worktree path.
+  const edits = new Map<string, number[]>();
+  for (const { report, dirs } of entries) {
+    for (const session of report.sessions) {
+      const cwd = dirs.get(session.id);
+      if (session.isSubagent || !cwd || !isAbsolute(cwd)) continue;
+      for (const [path, ms] of changedFilesOf(session)?.firstEdit ?? []) {
+        const key = resolve(cwd, path);
+        const times = edits.get(key) ?? [];
+        times.push(ms);
+        edits.set(key, times);
+      }
+    }
+  }
+  for (const times of edits.values()) times.sort((a, b) => a - b);
   const history = new Map<string, Awaited<ReturnType<typeof ownCommits>> | null>();
   for (const { report, dirs } of entries) {
     for (const session of report.sessions) {
@@ -233,17 +259,24 @@ export async function annotateLocalCommits(
           complete = false;
           continue;
         }
+        if (!repo.complete) complete = false;
         const firstEdit = new Map<string, number>();
+        const nextEdit = new Map<string, number>();
         for (const [file, ms] of group) {
           const [rel] = repoRelative({ paths: [file], complete: true }, dir, repo.root);
-          if (rel) firstEdit.set(rel, ms);
-          else complete = false;
+          if (!rel) {
+            complete = false;
+            continue;
+          }
+          firstEdit.set(rel, ms);
+          const next = end === null ? undefined : edits.get(file)?.find((time) => time > end);
+          if (next !== undefined) nextEdit.set(rel, next);
         }
         const count = attributeCommits(
           repo.commits.filter((c) => c.time <= now.getTime()),
           toMs(session.startedAt),
           end,
-          { files: new Set(firstEdit.keys()), firstEdit, complete },
+          { files: new Set(firstEdit.keys()), firstEdit, nextEdit, complete },
         );
         if (count === null) complete = false;
         else total += count;

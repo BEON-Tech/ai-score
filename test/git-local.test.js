@@ -46,6 +46,18 @@ describe("local git delivery evidence — attribution by edited files", () => {
     );
   });
 
+  it("leaves the next session’s same-file commit ambiguous for the earlier session", () => {
+    const nextEdit = new Map([["src/a.ts", end + HOUR]]);
+    assert.equal(attributeCommits(commits, start, end, { ...edited(true), nextEdit }), null);
+    assert.equal(
+      attributeCommits([{ time: end, files: ["src/a.ts"] }, ...commits], start, end, {
+        ...edited(true),
+        nextEdit,
+      }),
+      1,
+    );
+  });
+
   it("parses git's name-only log, commits with no files included", () => {
     const log = "\x1e1700000000\nsrc/a.ts\nsrc/b.ts\n\x1e1700000100\n\x1e1700000200\nREADME.md";
     assert.deepEqual(parseCommitLog(log), [

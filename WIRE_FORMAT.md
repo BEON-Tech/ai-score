@@ -72,7 +72,9 @@ the timestamps and file lists of local commits (including reflogs). Only
 commits touching an edited file from its first edit until three days after
 the session count. A positive match is evidence of overlap, not proof of
 authorship of every line. A missing match remains null while the window
-is open or the file list or history is unavailable. Paths are dropped.
+is open or the file list or history is unavailable. When another session
+edits a file after this session ends, a later commit touching only that
+shared file is ambiguous for the earlier session. Paths are dropped.
 What survives into the payload is a single count per session
 (`outcome.localCommits`) and which rule produced it
 (`outcome.localCommitsMatch`): no hashes, no messages, no branch names, no
