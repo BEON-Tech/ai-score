@@ -56,6 +56,8 @@ export interface SessionAgentic {
 }
 
 export interface SessionOutcome {
+  /** UTC dates of successful, timestamped code edits. No inferred idle days. */
+  editDays?: string[];
   prLinks: number;
   filesChanged: number | null;
   additions: number | null;
@@ -63,21 +65,14 @@ export interface SessionOutcome {
   distinctGitBranches: number | null;
   /**
    * Commits authored by this machine's git identity in the session's
-   * repository between the session's start and shortly after its end, read
-   * from local git history (timestamps only — no messages, no hashes). This
+   * repository touching an edited file, from its first edit through three days
+   * after the session (no names, messages or hashes leave the machine). This
    * is how delivery that happens outside the harness — a commit script, a
    * separate terminal — stays visible. Null when the session's directory is
    * unknown, is not a git repository, or git identity is unset.
    */
   localCommits: number | null;
-  /**
-   * How `localCommits` was attributed (additive). `files`: only commits that
-   * touch a file this session's agent edited, up to `DELIVERY_FILES_WINDOW_MS`
-   * after it ended. `files+time`: the same, plus any commit in the short
-   * time window — the session also edited through the shell, so its file list
-   * is incomplete. `time`: no edited file is known; any commit in the short
-   * window counts, as before. Absent when `localCommits` is null.
-   */
+  /** Current scans require file overlap. Time-only methods are legacy. */
   localCommitsMatch?: "files" | "files+time" | "time";
 }
 
@@ -195,7 +190,7 @@ export interface HarnessReport {
 
 export interface Payload {
   schema: "beon.ai-score.v2";
-  client: { name: string; version: string; workflowClassifierVersion: 3 };
+  client: { name: string; version: string; workflowClassifierVersion: 3; evidenceVersion: 2 };
   generatedAt: string;
   window: { days: number; start: string; end: string };
   /**

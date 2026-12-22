@@ -7,39 +7,13 @@ import { join } from "node:path";
 import {
   annotateLocalCommits,
   attributeCommits,
-  countCommitsInWindow,
   DELIVERY_FILES_WINDOW_MS,
-  DELIVERY_SLACK_MS,
   parseCommitLog,
   repoRelative,
 } from "../dist/git-local.js";
 import { CHANGED_FILES } from "../dist/workflow.js";
 
 const MIN = 60_000;
-
-describe("local git delivery evidence", () => {
-  it("counts commits inside the session window plus the slack", () => {
-    const start = 1_000_000_000_000;
-    const end = start + 60 * MIN;
-    const times = [
-      start - 5 * MIN, // before the session — a different piece of work
-      start + 10 * MIN, // during
-      end + 10 * MIN, // the commit script, just after the agent stopped
-      end + DELIVERY_SLACK_MS + MIN, // too late to attribute
-    ];
-    assert.equal(countCommitsInWindow(times, start, end), 2);
-  });
-
-  it("brackets a session missing one timestamp by the other", () => {
-    const t = 1_000_000_000_000;
-    assert.equal(countCommitsInWindow([t + MIN], t, null), 1);
-    assert.equal(countCommitsInWindow([t + MIN], null, t), 1);
-  });
-
-  it("reports null, never zero, when the window is unknown", () => {
-    assert.equal(countCommitsInWindow([1, 2, 3], null, null), null);
-  });
-});
 
 describe("local git delivery evidence — attribution by edited files", () => {
   const start = 1_000_000_000_000;
@@ -53,29 +27,35 @@ describe("local git delivery evidence — attribution by edited files", () => {
   const edited = (complete) => ({ files: new Set(["src/a.ts"]), complete });
 
   it("credits the next-morning commit that touches the session's files, not a neighbour's", () => {
-    assert.deepEqual(attributeCommits(commits, start, end, edited(true)), {
-      count: 1,
-      match: "files",
-    });
+    assert.equal(attributeCommits(commits, start, end, edited(true)), 1);
+    assert.equal(attributeCommits(commits, start, end, edited(false)), 1);
   });
 
-  it("keeps the time rule too when some edits went through the shell", () => {
-    assert.deepEqual(attributeCommits(commits, start, end, edited(false)), {
-      count: 2,
-      match: "files+time",
-    });
+  it("leaves incomplete, undated and time-only matches unknown", () => {
+    assert.equal(attributeCommits(commits, start, end, null), null);
+    assert.equal(attributeCommits(commits, start, null, edited(true)), null);
+    assert.equal(attributeCommits([commits[0]], start, end, edited(false)), null);
+    assert.equal(attributeCommits([commits[0]], start, end, edited(true)), 0);
+    const early = [{ time: start + MIN, files: ["src/a.ts"] }];
+    assert.equal(
+      attributeCommits(early, start, end, {
+        ...edited(true),
+        firstEdit: new Map([["src/a.ts", end]]),
+      }),
+      0,
+    );
   });
 
-  it("falls back to the time window when no edited file is known", () => {
-    assert.deepEqual(attributeCommits(commits, start, end, null), { count: 1, match: "time" });
-    assert.deepEqual(attributeCommits(commits, start, end, { files: new Set(), complete: true }), {
-      count: 1,
-      match: "time",
-    });
-  });
-
-  it("reports null when the session has no clock", () => {
-    assert.equal(attributeCommits(commits, null, null, edited(true)).count, null);
+  it("leaves the next session’s same-file commit ambiguous for the earlier session", () => {
+    const nextEdit = new Map([["src/a.ts", end + HOUR]]);
+    assert.equal(attributeCommits(commits, start, end, { ...edited(true), nextEdit }), null);
+    assert.equal(
+      attributeCommits([{ time: end, files: ["src/a.ts"] }, ...commits], start, end, {
+        ...edited(true),
+        nextEdit,
+      }),
+      1,
+    );
   });
 
   it("parses git's name-only log, commits with no files included", () => {
@@ -117,7 +97,16 @@ describe("local git delivery evidence — attribution by edited files", () => {
       gitIn(["commit", "-q", "-m", "c"], { GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso });
     };
     commitAt("src/other.ts", "2026-07-01T10:10:00Z"); // during the session, not its file
+    gitIn(["checkout", "-qb", "feature"]);
     commitAt("src/a.ts", "2026-07-02T09:00:00Z"); // the next morning, its file
+    gitIn(["checkout", "-q", "-"]);
+    gitIn(["branch", "-D", "feature"]);
+    writeFileSync(join(repo, "none.ts"), "uncommitted");
+    gitIn(["add", "none.ts"]);
+    gitIn(["stash", "push", "-q"], {
+      GIT_AUTHOR_DATE: "2026-07-02T10:00:00Z",
+      GIT_COMMITTER_DATE: "2026-07-02T10:00:00Z",
+    });
     const session = {
       id: "s1",
       startedAt: "2026-07-01T09:00:00Z",
@@ -131,21 +120,36 @@ describe("local git delivery evidence — attribution by edited files", () => {
       endedAt: "2026-07-01T10:00:00Z",
       outcome: { localCommits: null },
     };
-    await annotateLocalCommits(
-      [
-        {
-          report: { sessions: [session, timeOnly] },
-          dirs: new Map([
-            ["s1", repo],
-            ["s2", repo],
-          ]),
-        },
-      ],
-      new Date("2026-06-01T00:00:00Z"),
-      () => {},
-    );
+    const miss = {
+      ...session,
+      id: "miss",
+      outcome: { localCommits: null },
+      [CHANGED_FILES]: { paths: [join(repo, "none.ts")], complete: true },
+    };
+    const remote = { ...session, id: "remote", outcome: { localCommits: null } };
+    const scan = (now) =>
+      annotateLocalCommits(
+        [
+          {
+            report: { sessions: [session, timeOnly, miss, remote] },
+            dirs: new Map([
+              ["s1", repo],
+              ["s2", repo],
+              ["miss", repo],
+            ]),
+          },
+        ],
+        new Date("2026-06-01T00:00:00Z"),
+        () => {},
+        new Date(now),
+      );
+    await scan("2026-07-03");
+    assert.equal(miss.outcome.localCommits, null);
+    await scan("2026-07-06");
+    assert.equal(miss.outcome.localCommits, 0);
+    assert.equal(remote.outcome.localCommits, null);
     assert.deepEqual(session.outcome, { localCommits: 1, localCommitsMatch: "files" });
-    assert.deepEqual(timeOnly.outcome, { localCommits: 1, localCommitsMatch: "time" });
+    assert.deepEqual(timeOnly.outcome, { localCommits: null });
     assert.ok(!JSON.stringify(session).includes("a.ts"));
     rmSync(repo, { recursive: true, force: true });
   });

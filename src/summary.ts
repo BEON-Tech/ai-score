@@ -52,7 +52,7 @@ function aggregate(report: HarnessReport): Omit<Totals, "sessions"> & { totals: 
   let cost = 0;
   let hasCost = false;
   for (const s of report.sessions) {
-    prompts += s.counts.userPrompts;
+    if (!s.isSubagent) prompts += s.counts.userPrompts;
     toolCalls += s.counts.toolCalls;
     if (s.costUsd !== null) {
       cost += s.costUsd;

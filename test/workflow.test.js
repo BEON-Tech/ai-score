@@ -441,13 +441,14 @@ describe("workflow evidence", () => {
     assert.equal(t.finish().finalVerification, "unknown");
   });
 
-  it("keeps redirected observation commands unclassified", () => {
+  it("treats a successful literal shell write as a new unchecked change", () => {
     const t = tracker();
     t.humanTurn();
     t.toolCall("Edit", {}, "edit", "success");
     t.toolCall("Bash", { command: "pnpm test" }, "test", "success");
     t.toolCall("Bash", { command: "echo done > src/marker.ts" }, "redir", "success");
-    assert.equal(t.finish().finalVerification, "unknown");
+    assert.equal(t.finish().finalVerification, "not-run");
+    assert.deepEqual(t.changedFileSet().paths, ["src/marker.ts"]);
   });
 
   it("keeps read-only shell wrappers after a passing check observable", () => {
@@ -930,6 +931,20 @@ describe("delivery evidence and opaque commands", () => {
     assert.equal(t.finish().delivery, "unknown");
   });
 
+  it("keeps a literal write but leaves a script tail unmeasured", () => {
+    const t = tracker();
+    t.toolCall(
+      "Bash",
+      { command: "echo x > src/f.ts && git add -A && ./commit.sh" },
+      "sh",
+      "success",
+    );
+    assert.equal(t.finish().codeChange, "success");
+    assert.equal(t.finish().delivery, "unknown");
+    assert.deepEqual(t.changedFileSet().paths, ["src/f.ts"]);
+    assert.equal(t.changedFileSet().complete, false);
+  });
+
   it("keeps delivery unknown when a shell command's text is unreadable", () => {
     const t = tracker();
     t.humanTurn();
@@ -937,4 +952,36 @@ describe("delivery evidence and opaque commands", () => {
     t.toolCall("Bash", undefined, "sh", "success");
     assert.equal(t.finish().delivery, "unknown");
   });
+});
+
+it("dates confirmed code writes without inventing idle days or trusting failed writes", () => {
+  const t = tracker();
+  for (const [day, command, outcome] of [
+    [1, "cd /project && cat > src/a.ts <<'EOF'\nexport {}\nEOF", "success"],
+    [2, "echo x > b.ts", "failure"],
+    [3, "echo x > README.md", "success"],
+    [4, "printf x > c.ts", "success"],
+  ]) {
+    t.at(Date.UTC(2026, 0, day));
+    t.toolCall("Bash", { command }, String(day), outcome);
+  }
+  assert.deepEqual(t.editDays(), ["2026-01-01", "2026-01-04"]);
+  assert.deepEqual(t.changedFileSet().paths, ["/project/src/a.ts", "c.ts"]);
+});
+
+it("requires evidence of a commit or PR after the edit, including in piped commands", () => {
+  const t = tracker();
+  t.toolCall("Bash", { command: "git commit -m old" }, "early", "success");
+  t.toolCall("Edit", {}, "e", "success");
+  t.toolCall("Bash", { command: "git push" }, "noop", "success", "Everything up-to-date");
+  t.toolCall("Bash", { command: "gh pr create --dry-run" }, "dry", "success");
+  assert.notEqual(t.finish().delivery, "observed");
+  t.toolCall(
+    "Bash",
+    { command: "git -C /repo commit -m fix | tail" },
+    "c",
+    "success",
+    "[branch 123abcd] fix",
+  );
+  assert.equal(t.finish().delivery, "observed");
 });

@@ -292,6 +292,7 @@ export function foldComposer(
 
   for (const b of bubbles) {
     const times = bubbleTimes(b);
+    workflow.at(times.at(-1) ?? null);
     const kind = bubbleKind(b);
 
     if (kind === "user") {

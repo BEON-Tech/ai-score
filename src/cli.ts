@@ -241,13 +241,21 @@ async function main(): Promise<void> {
   // Delivery that happened outside the harness — commit scripts, a second
   // terminal — is only visible in local git history. Read-only and offline;
   // only commit counts survive into the payload.
-  await annotateLocalCommits(collected, since, verbose);
+  // Live sessions can append records while the adapters are reading them.
+  // Bound the scan by the end of collection so those edits are not future-dated.
+  const collectedAt = new Date();
+  await annotateLocalCommits(collected, since, verbose, collectedAt);
 
   const payload: Payload = {
     schema: "beon.ai-score.v2",
-    client: { name: "@beon-tech/ai-score", version, workflowClassifierVersion: 3 },
-    generatedAt: now.toISOString(),
-    window: { days, start: since.toISOString(), end: now.toISOString() },
+    client: {
+      name: "@beon-tech/ai-score",
+      version,
+      workflowClassifierVersion: 3,
+      evidenceVersion: 2,
+    },
+    generatedAt: collectedAt.toISOString(),
+    window: { days, start: since.toISOString(), end: collectedAt.toISOString() },
     engineer: { machineId },
     platform: { os: process.platform, arch: process.arch, node: process.versions.node },
     harnesses,

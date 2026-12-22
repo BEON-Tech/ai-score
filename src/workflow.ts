@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { shellEdits } from "./shell-edits.js";
 import { homedir, tmpdir } from "node:os";
 import type {
   VerificationKind,
@@ -41,6 +44,11 @@ interface WorkflowEvent {
   companion?: WorkflowEvent;
   /** Excluded from name-based result matching — its carrier settles it. */
   isCompanion?: boolean;
+  /** A literal shell write followed by commands we could not classify. */
+  opaqueTail?: boolean;
+  commitCommand?: boolean;
+  pushCommand?: boolean;
+  prCommand?: boolean;
   /** Lines implied by a mutation's arguments, banked when its result succeeds. */
   pendingDiff?: { adds: number; dels: number };
   /** A mutation's target paths, for the distinct-files estimate. Transient. */
@@ -234,7 +242,14 @@ const newString = (record: Record<string, unknown>): unknown =>
  * calls already classified as mutations.
  */
 export function editDiff(name: string, input: unknown): { adds: number; dels: number } | null {
-  void name;
+  if (typeof input === "string") {
+    try {
+      const parsed: unknown = JSON.parse(input);
+      return parsed && typeof parsed === "object" ? editDiff(name, parsed) : null;
+    } catch {
+      return editDiff(name, { input });
+    }
+  }
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   const record = input as Record<string, unknown>;
   if (Array.isArray(record["edits"])) {
@@ -294,10 +309,20 @@ function isAgentStatePath(path: string, projectDir: string | null): boolean {
     if (project && (normalized === project || normalized.startsWith(project + "/"))) return false;
   }
   const home = normalizePath(homedir());
-  if (home && normalized.startsWith(home + "/.")) return true;
-  return [normalizePath(tmpdir()), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
-    .filter((root) => root.length > 1)
-    .some((root) => normalized === root || normalized.startsWith(root + "/"));
+  const scratch =
+    (home && normalized.startsWith(home + "/.")) ||
+    [normalizePath(tmpdir()), "/tmp", "/private/tmp", "/var/folders", "/private/var/folders"]
+      .filter((root) => root.length > 1)
+      .some((root) => normalized === root || normalized.startsWith(root + "/"));
+  if (!scratch) return false;
+  // A real linked worktree can itself be under a temporary or hidden
+  // directory. A scratch file beside it is still agent state.
+  let parent = dirname(path);
+  for (let i = 0; i < 20 && parent !== dirname(parent); i++) {
+    if (existsSync(join(parent, ".git"))) return false;
+    parent = dirname(parent);
+  }
+  return true;
 }
 
 /**
@@ -444,7 +469,7 @@ function looksLikeTestRunner(text: string): boolean {
 }
 
 function classifyCommand(rawInput: string): Classified | null {
-  const raw = stripHeredocs(rawInput);
+  const raw = stripHeredocs(rawInput).trim();
   // Separators inside quotes (`grep -E "a|b"`, heredoc commit messages) are
   // argument text, not chain structure, so quoted spans are blanked before
   // looking for separators. Classification only ever reads command prefixes
@@ -519,7 +544,10 @@ function classifyCommand(rawInput: string): Classified | null {
     }
     return { ...finalize(delivery), chainedVerification: chained };
   }
-  const command = stripCommandPrefixes(raw);
+  const command = stripCommandPrefixes(raw).replace(
+    /^git(?:\s+(?:--no-pager|-C\s+\S+|-c\s+\S+))+\s+/i,
+    "git ",
+  );
   if (!command) return null;
   const optionCommand = command.replace(/"[^"]*"|'[^']*'/g, "Q");
   if (
@@ -532,9 +560,9 @@ function classifyCommand(rawInput: string): Classified | null {
   }
 
   if (
-    (/^git\s+(?:commit|push)(?:\s|$)/.test(command) &&
+    (/^git\s+commit(?:\s|$)/.test(command) &&
       !/\s--(?:dry-run|help)(?:\s|$)|\s-[h](?:\s|$)/.test(command)) ||
-    (/^gh\s+pr\s+create(?:\s|$)/.test(command) && !/\s--help(?:\s|$)/.test(command))
+    (/^gh\s+pr\s+create(?:\s|$)/.test(command) && !/\s--(?:dry-run|help)(?:\s|$)/.test(command))
   ) {
     return { kind: "delivery" };
   }
@@ -653,7 +681,7 @@ function classifyCommand(rawInput: string): Classified | null {
       /^(?:pwd|ls|cd|echo|cat|head|tail|which|sleep|true|env|nl|wc|jq|tree|date|rg|grep|diff|sort|uniq|cut|tr|column|basename|dirname|stat|du|file)(?:\s|$)/.test(
         observationCommand,
       ) ||
-      /^git\s+(?:status|diff|log|show|rev-parse|rev-list|branch|remote|fetch|blame|ls-files|ls-remote|describe|shortlog|grep|add|merge-base|check-ignore|reflog|config)(?:\s|$)/.test(
+      /^git\s+(?:push|status|diff|log|show|rev-parse|rev-list|branch|remote|fetch|blame|ls-files|ls-remote|describe|shortlog|grep|add|merge-base|check-ignore|reflog|config)(?:\s|$)/.test(
         observationCommand,
       ) ||
       /^git\s+(?:checkout\s+-b|switch\s+-c)\s+\S+$/.test(observationCommand) ||
@@ -842,6 +870,7 @@ export function toolOutcome(value: unknown, depth = 0): ToolOutcome {
 /** What a session edited, for matching commits to it. See `changedFileSet`. */
 export interface ChangedFiles {
   paths: string[];
+  firstEdit?: Map<string, number>;
   complete: boolean;
 }
 
@@ -853,7 +882,12 @@ export interface ChangedFiles {
 export const CHANGED_FILES: unique symbol = Symbol("changedFiles");
 
 /** Keeps a finished tracker's changed files on its session, out of the payload. */
-export function keepChangedFiles(session: object, tracker: WorkflowTracker): void {
+export function keepChangedFiles(
+  session: { outcome: { editDays?: string[] } },
+  tracker: WorkflowTracker,
+): void {
+  const days = tracker.editDays();
+  if (days.length) session.outcome.editDays = days;
   (session as Record<symbol, unknown>)[CHANGED_FILES] = tracker.changedFileSet();
 }
 
@@ -864,6 +898,9 @@ export function changedFilesOf(session: object): ChangedFiles | undefined {
 export class WorkflowTracker {
   private readonly events: WorkflowEvent[] = [];
   private readonly callIds = new Map<string, WorkflowEvent>();
+  private readonly firstEdit = new Map<string, number>();
+  private readonly days = new Set<string>();
+  private eventTime: number | null = null;
   private readonly changedFiles = new Set<string>();
   private turn = -1;
   private unknownShellCall = false;
@@ -885,6 +922,15 @@ export class WorkflowTracker {
     if (!this.projectDirValue && dir) this.projectDirValue = dir;
   }
 
+  /** Date of the current log record, never inferred from session duration. */
+  at(ms: number | null): void {
+    this.eventTime = ms;
+  }
+
+  editDays(): string[] {
+    return [...this.days].sort();
+  }
+
   humanTurn(): void {
     this.turn++;
   }
@@ -901,7 +947,22 @@ export class WorkflowTracker {
     resultText?: string | null,
   ): void {
     const normalized = normalizeTool(name);
-    let classified = classifyTool(name, input, this.projectDirValue);
+    const shell = SHELL_TOOLS.has(normalized) ? commandFromInput(input) : null;
+    const commandText = shell ? stripHeredocs(shell).trim() : "";
+    const cwd = (input as { cwd?: unknown } | null)?.cwd;
+    const writes = commandText
+      ? shellEdits(commandText, typeof cwd === "string" ? cwd : this.projectDirValue)
+      : null;
+    const edits = writes?.paths ?? [];
+    let classified: Classified | null = edits.length
+      ? {
+          kind: edits.every(
+            (path) => isDocsPath(path) || isAgentStatePath(path, this.projectDirValue),
+          )
+            ? "observation"
+            : "mutation",
+        }
+      : classifyTool(name, input, this.projectDirValue);
     if (!classified) {
       if (SHELL_TOOLS.has(normalized)) {
         // An opaque command can hide arbitrary effects on files, but it can
@@ -920,10 +981,24 @@ export class WorkflowTracker {
     const { chainedVerification, ...bare } = classified;
     const turn = this.turn >= 0 ? this.turn : null;
     const event: WorkflowEvent = { ...bare, outcome: "unknown", turn, name: normalized };
+    if (writes?.opaqueTail) event.opaqueTail = true;
+    if (commandText) {
+      const masked = commandText.replace(/"[^"]*"|'[^']*'/g, "Q");
+      // A multiline script can mask the command's exit status. In this case
+      // require git's actual commit receipt or gh's PR creation URL.
+      event.commitCommand =
+        /(?:^|[;&|\n])\s*git(?:\s+(?:-C|-c)\s+\S+)*\s+commit(?:\s|$)/.test(masked) &&
+        !/\s--dry-run\b/.test(masked);
+      event.pushCommand =
+        /(?:^|[;&|\n])\s*git(?:\s+(?:-C|-c)\s+\S+)*\s+push(?:\s|$)/.test(masked) &&
+        !/\s(?:--dry-run|-n)\b/.test(masked);
+      event.prCommand =
+        /(?:^|[;&|\n])\s*gh\s+pr\s+create(?:\s|$)/.test(masked) && !/\s--dry-run\b/.test(masked);
+    }
     if (event.kind === "mutation") {
       const diff = editDiff(name, input);
       if (diff) event.pendingDiff = diff;
-      const targets = mutationTargets(input);
+      const targets = edits.length ? edits : mutationTargets(input);
       if (targets.length > 0) event.targets = targets.map(normalizePath);
     }
     if (chainedVerification) {
@@ -968,6 +1043,7 @@ export class WorkflowTracker {
    * the event so the list stays ordered by completion.
    */
   private settle(event: WorkflowEvent, outcome: ToolOutcome, resultText?: string | null): void {
+    if (event.settled) return;
     if (event.companion) {
       const companion = event.companion;
       event.companion = undefined;
@@ -1005,15 +1081,32 @@ export class WorkflowTracker {
       event.outcome = outcome;
       event.settled = outcome !== "unknown";
     }
+    if (
+      outcome === "success" &&
+      resultText &&
+      ((event.commitCommand && /^\[[^\]\r\n]+ [0-9a-f]{7,64}\] /m.test(resultText)) ||
+        (event.commitCommand &&
+          event.pushCommand &&
+          /^\s*[ +]*[a-f0-9]{7,64}\.{2,3}[a-f0-9]{7,64}\s+\S+ -> \S+/m.test(resultText)) ||
+        (event.prCommand &&
+          /^https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+\s*$/m.test(resultText)))
+    )
+      this.delivery();
     // A mutation's implied diff is banked exactly once, and only when the
     // result confirms it ran — a denied or failed edit changed nothing.
     if (event.kind === "mutation" && event.outcome === "success") {
+      if (this.eventTime !== null && this.eventTime > 0 && this.eventTime <= 8.64e15)
+        this.days.add(new Date(this.eventTime).toISOString().slice(0, 10));
       if (event.pendingDiff) {
         this.estimatedAdds = (this.estimatedAdds ?? 0) + event.pendingDiff.adds;
         this.estimatedDels = (this.estimatedDels ?? 0) + event.pendingDiff.dels;
         event.pendingDiff = undefined;
       }
-      for (const target of event.targets ?? []) this.changedFiles.add(target);
+      for (const target of event.targets ?? []) {
+        this.changedFiles.add(target);
+        if (this.eventTime !== null && !this.firstEdit.has(target))
+          this.firstEdit.set(target, this.eventTime);
+      }
     }
     const index = this.events.indexOf(event);
     if (index >= 0) {
@@ -1028,6 +1121,7 @@ export class WorkflowTracker {
       outcome,
       turn: this.turn >= 0 ? this.turn : null,
       name: "delivery",
+      settled: true,
     });
   }
 
@@ -1044,7 +1138,12 @@ export class WorkflowTracker {
     );
     return {
       paths: [...this.changedFiles],
-      complete: mutations.every((event) => (event.targets?.length ?? 0) > 0),
+      firstEdit: this.firstEdit,
+      // A known prefix can establish a positive match. An opaque suffix
+      // may have edited additional files, so no match cannot establish zero.
+      complete:
+        mutations.every((event) => (event.targets?.length ?? 0) > 0) &&
+        !this.events.some((event) => event.opaqueTail && event.outcome !== "not-run"),
     };
   }
 
@@ -1113,6 +1212,7 @@ export class WorkflowTracker {
       (event) =>
         event.outcome !== "not-run" &&
         ((event.kind === "mutation" && event.outcome === "unknown") ||
+          event.opaqueTail === true ||
           event.kind === "unknown-shell" ||
           event.kind === "unknown-tool"),
     );
@@ -1205,11 +1305,20 @@ export class WorkflowTracker {
       }
     }
 
-    const deliveryEvents = events.filter((event) => event.kind === "delivery");
+    // A push/commit before any edit is not delivery of that edit.
+    const firstEdit = events.findIndex((e) => e.kind === "mutation" && e.outcome === "success");
+    const deliveryEvents = events.filter(
+      (event, index) => event.kind === "delivery" && index > firstEdit,
+    );
     let delivery: WorkflowDelivery = "unknown";
     if (deliveryEvents.some((event) => event.outcome === "success")) delivery = "observed";
     else if (deliveryEvents.some((event) => event.outcome === "unknown")) delivery = "unknown";
-    else if (this.options.deliveryObservation && !this.unknownShellCall) delivery = "not-observed";
+    else if (
+      this.options.deliveryObservation &&
+      !this.unknownShellCall &&
+      !events.some((event) => event.opaqueTail && event.outcome !== "not-run")
+    )
+      delivery = "not-observed";
 
     return {
       // v2: agent-state writes (memory notes, scratchpads, harness config)
