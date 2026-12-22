@@ -114,14 +114,16 @@ describe("local git delivery evidence — attribution by edited files", () => {
       outcome: { localCommits: null },
       [CHANGED_FILES]: { paths: [join(repo, "none.ts")], complete: true },
     };
+    const remote = { ...session, id: "remote", outcome: { localCommits: null } };
     const scan = (now) =>
       annotateLocalCommits(
         [
           {
-            report: { sessions: [session, timeOnly, miss] },
+            report: { sessions: [session, timeOnly, miss, remote] },
             dirs: new Map([
               ["s1", repo],
               ["s2", repo],
+              ["miss", repo],
             ]),
           },
         ],
@@ -133,6 +135,7 @@ describe("local git delivery evidence — attribution by edited files", () => {
     assert.equal(miss.outcome.localCommits, null);
     await scan("2026-07-06");
     assert.equal(miss.outcome.localCommits, 0);
+    assert.equal(remote.outcome.localCommits, null);
     assert.deepEqual(session.outcome, { localCommits: 1, localCommitsMatch: "files" });
     assert.deepEqual(timeOnly.outcome, { localCommits: null });
     assert.ok(!JSON.stringify(session).includes("a.ts"));

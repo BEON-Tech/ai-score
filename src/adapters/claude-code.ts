@@ -146,6 +146,7 @@ export async function parseSession(
   let turnTools = 0;
   let cwd: string | null = null;
   const prSeen = new Set<string>();
+  const toolIds = new Set<string>();
   const workflow = new WorkflowTracker({
     sequenceKnown: true,
     commandObservation: true,
@@ -239,7 +240,9 @@ export async function parseSession(
           // on failures (denials and interrupts included). A result block that
           // arrives without it is a completed, successful call — most blocks
           // carry no other structured outcome for toolOutcome to read.
-          const outcome = toolOutcome(block);
+          // Output may quote other commands' exit codes. Trust the result
+          // envelope here and leave runner summaries to the classifier.
+          const outcome = toolOutcome({ ...block, content: undefined });
           if (block.is_error === true) s.counts.toolErrors++;
           const text =
             typeof block.content === "string"
@@ -286,6 +289,10 @@ export async function parseSession(
         const content = Array.isArray(message.content) ? message.content : [];
         for (const block of content) {
           if (block?.type !== "tool_use" || typeof block.name !== "string") continue;
+          if (typeof block.id === "string") {
+            if (toolIds.has(block.id)) continue;
+            toolIds.add(block.id);
+          }
           s.counts.toolCalls++;
           s.tools[block.name] = (s.tools[block.name] ?? 0) + 1;
           workflow.toolCall(

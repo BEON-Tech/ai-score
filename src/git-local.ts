@@ -145,6 +145,7 @@ async function ownCommits(
     "HEAD",
   ]);
   const revisions = [...new Set(heads.split("\n").filter((id) => /^[a-f0-9]{40,64}$/.test(id)))];
+  if (heads.trim().split("\n").length >= 1000) throw new Error("truncated reflog");
   const log = await git(
     dir,
     [
@@ -200,14 +201,13 @@ export async function annotateLocalCommits(
       const changed = changedFilesOf(session);
       if (!changed?.paths.length) continue;
       const cwd = dirs.get(session.id);
+      // A remote workspace may report absolute paths that also exist
+      // on this machine. Only adapters with a local directory opt in.
+      if (!cwd || !isAbsolute(cwd)) continue;
       const groups = new Map<string, Map<string, number>>();
       let complete = changed.complete;
       for (const path of changed.paths) {
-        if (!isAbsolute(path) && !cwd) {
-          complete = false;
-          continue;
-        }
-        const absolute = resolve(cwd ?? "/", path);
+        const absolute = resolve(cwd, path);
         const dir = repositoryFor(absolute);
         if (!dir) {
           complete = false;

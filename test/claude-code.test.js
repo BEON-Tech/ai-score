@@ -263,3 +263,16 @@ describe("claude-code / parseSession context hygiene", () => {
     assert.equal("peakContextTokens" in s.flags, false);
   });
 });
+
+it("counts a replayed edit once and ignores exit codes in the text it edited", async () => {
+  const call = toolUse(1, "edit", "Edit", { file_path: "x.ts", new_string: "exit code: 1" });
+  const { session } = await parse([
+    user(0, "fix"),
+    call,
+    call,
+    toolResult(2, "edit", "added exit code: 1"),
+  ]);
+  assert.equal(session.counts.toolCalls, 1);
+  assert.equal(session.workflow.codeChange, "success");
+  assert.equal(session.outcome.additions, 1);
+});
