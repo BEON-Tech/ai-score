@@ -3,7 +3,7 @@ import { realpathSync, existsSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import type { HarnessReport } from "./types.js";
-import { toMs } from "./util.js";
+import { childEnvironment, toMs } from "./util.js";
 import { changedFilesOf, type ChangedFiles } from "./workflow.js";
 
 const run = promisify(execFile);
@@ -112,12 +112,12 @@ export function parseCommitLog(log: string): LocalCommit[] {
 }
 
 async function git(dir: string, args: string[], maxBuffer = 4 * 1024 * 1024): Promise<string> {
-  const { stdout } = await run("git", ["-C", dir, ...args], {
+  const { stdout } = await run("git", ["-C", dir, "-c", "log.showSignature=false", ...args], {
     timeout: 8_000,
     maxBuffer,
     windowsHide: true,
     env: {
-      ...process.env,
+      ...childEnvironment(),
       GIT_NO_LAZY_FETCH: "1",
       GIT_TERMINAL_PROMPT: "0",
       GIT_OPTIONAL_LOCKS: "0",

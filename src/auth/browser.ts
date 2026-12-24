@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { childEnvironment } from "../util.js";
 
 /**
  * Best-effort browser launch. The URL is always printed by the caller too, so a
@@ -8,7 +9,11 @@ import { spawn } from "node:child_process";
 export function openBrowser(url: string): boolean {
   const [command, args] = launcher(url);
   try {
-    const child = spawn(command, args, { stdio: "ignore", detached: true });
+    const child = spawn(command, args, {
+      stdio: "ignore",
+      detached: true,
+      env: childEnvironment(),
+    });
     child.on("error", () => {});
     child.unref();
     return true;

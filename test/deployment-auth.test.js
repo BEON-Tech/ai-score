@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, it } from "node:test";
 import { fetchIdentity, requestDeviceCode, requestToken } from "../dist/auth/client.js";
+import { childEnvironment } from "../dist/util.js";
 import { send, UnauthorizedError } from "../dist/send.js";
 
 const origin = "https://score.example.org";
@@ -85,6 +86,22 @@ it("does not invalidate the user's session for a deployment login page", async (
     async () => new Response("login", { status: 401 }),
   );
   await assert.rejects(send(origin, payload, "session"), /Deployment access denied/);
+  await assert.rejects(fetchIdentity(origin, "session"), /Deployment access denied/);
   fetch.mock.mockImplementation(async () => Response.json({ error: "expired" }, { status: 401 }));
   await assert.rejects(send(origin, payload, "session"), UnauthorizedError);
+});
+
+it("keeps credentials out of Git and browser environments without mutating the caller", () => {
+  const env = {
+    Path: "/bin",
+    HOME: "/home/test",
+    VERCEL_OIDC_TOKEN: "private",
+    ai_score_token: "also-private",
+    DATABASE_URL: "project-secret",
+  };
+  const ordinary = childEnvironment(env);
+  assert.deepEqual(ordinary, { Path: env.Path, HOME: env.HOME, DATABASE_URL: env.DATABASE_URL });
+  const protectedEnv = childEnvironment({ ...env, AI_SCORE_VERCEL_OIDC_ORIGIN: origin });
+  assert.deepEqual(protectedEnv, { Path: env.Path, HOME: env.HOME });
+  assert.equal(env.VERCEL_OIDC_TOKEN, "private");
 });

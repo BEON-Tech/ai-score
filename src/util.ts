@@ -13,6 +13,49 @@ import type {
   TokenUsage,
 } from "./types.js";
 
+// Vercel env run can supply a project's full environment. Keep protected runs
+// limited to the settings Git and the desktop launcher need. Environment names
+// are case-insensitive on Windows.
+const launcherKeys = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "LANG",
+  "LC_ALL",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "XDG_CONFIG_HOME",
+  "XDG_RUNTIME_DIR",
+  "XDG_DATA_DIRS",
+  "DISPLAY",
+  "WAYLAND_DISPLAY",
+  "DBUS_SESSION_BUS_ADDRESS",
+  "XAUTHORITY",
+  "SYSTEMROOT",
+  "WINDIR",
+  "COMSPEC",
+  "PATHEXT",
+  "USERPROFILE",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "PROGRAMFILES",
+  "PROGRAMFILES(X86)",
+]);
+
+export function childEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const protectedRun = Boolean(env.AI_SCORE_VERCEL_OIDC_ORIGIN?.trim());
+  return Object.fromEntries(
+    Object.entries(env).filter(([key]) => {
+      const name = key.toUpperCase();
+      if (protectedRun) return launcherKeys.has(name);
+      return name !== "VERCEL_OIDC_TOKEN" && name !== "AI_SCORE_TOKEN";
+    }),
+  );
+}
+
 export function hash16(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 16);
 }
