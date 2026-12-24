@@ -178,6 +178,26 @@ whoami              print the account this machine submits as
 | `AI_SCORE_URL`       | default server, same as `--url`               |
 | `XDG_CONFIG_HOME`    | where the token is cached, if set             |
 
+### Protected deployments
+
+For a deployment using Vercel Trusted Sources, set `AI_SCORE_VERCEL_OIDC_ORIGIN`
+to the exact HTTPS origin you trust. The CLI uses a short-lived `VERCEL_OIDC_TOKEN`
+only for that origin. A different target or a redirect stops the request. The
+CLI does not save the Vercel token. Leave the origin unset for ordinary use.
+
+From a directory linked to the **AI Score web project**, run the installed
+CLI with the Vercel CLI's environment. Use your deployment's origin in place of
+the example below. The browser also needs access to that Vercel project.
+
+```sh
+export AI_SCORE_URL=https://score.example.org
+export AI_SCORE_VERCEL_OIDC_ORIGIN="$AI_SCORE_URL"
+vercel env run -- ai-score login
+vercel env run -- ai-score whoami
+vercel env run -- ai-score
+unset AI_SCORE_URL AI_SCORE_VERCEL_OIDC_ORIGIN
+```
+
 ## Architecture
 
 ```

@@ -1,4 +1,5 @@
 import { gzipSync } from "node:zlib";
+import { checkDeploymentAccess, deploymentAuth } from "./auth/client.js";
 import type {
   DimensionScore,
   Payload,
@@ -166,15 +167,16 @@ export async function send(
   // records are repetitive; gzip buys roughly 10–20x.
   const res = await fetch(endpoint, {
     method: "POST",
-    headers: {
+    ...deploymentAuth(endpoint, {
       "content-type": "application/json",
       "content-encoding": "gzip",
       "user-agent": `beon-ai-score/${payload.client.version}`,
       authorization: `Bearer ${token}`,
-    },
+    }),
     body: gzipSync(JSON.stringify(payload)),
     signal: AbortSignal.timeout(30_000),
   });
+  checkDeploymentAccess(res);
   const body = await res.text();
   if (res.status === 401 || res.status === 403) {
     throw new UnauthorizedError(`upload rejected: HTTP ${res.status} ${body.slice(0, 300)}`);

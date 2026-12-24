@@ -81,6 +81,9 @@ Other
 Environment
   ${TOKEN_ENV_VAR}     use this token instead of signing in (for CI)
   AI_SCORE_URL        default server, same as --url
+  AI_SCORE_VERCEL_OIDC_ORIGIN
+                      optional HTTPS origin for Vercel Trusted Sources
+                      (requires VERCEL_OIDC_TOKEN)
 `;
 
 function ownVersion(): string {

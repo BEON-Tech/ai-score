@@ -25,18 +25,55 @@ const TIMEOUT_MS = 15_000;
 
 const DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 
+// A URL override must never retarget an ambient Vercel credential. Require
+// an explicit, independent HTTPS origin and never follow a protected redirect.
+export function deploymentAuth(url: string, headers: Record<string, string>): RequestInit {
+  const pin = process.env.AI_SCORE_VERCEL_OIDC_ORIGIN?.trim();
+  if (!pin) return { headers };
+  const target = new URL(url);
+  if (
+    target.protocol !== "https:" ||
+    target.username ||
+    target.password ||
+    (pin !== target.origin && pin !== target.origin + "/")
+  ) {
+    throw new Error("AI_SCORE_VERCEL_OIDC_ORIGIN must match the AI Score HTTPS origin");
+  }
+  const token = process.env.VERCEL_OIDC_TOKEN?.trim();
+  if (!token || !/^[A-Za-z0-9._-]+$/.test(token)) {
+    throw new Error("Protected deployment requires a valid VERCEL_OIDC_TOKEN");
+  }
+  return { headers: { ...headers, "x-vercel-trusted-oidc-idp-token": token }, redirect: "error" };
+}
+
+// A deployment login page does not mean the cached AI Score session expired.
+export function checkDeploymentAccess(response: Response): void {
+  if (
+    process.env.AI_SCORE_VERCEL_OIDC_ORIGIN?.trim() &&
+    (response.status === 401 || response.status === 403) &&
+    (response.headers.has("x-vercel-error") ||
+      !response.headers.get("content-type")?.includes("application/json"))
+  ) {
+    throw new Error(
+      "Deployment access denied. Refresh VERCEL_OIDC_TOKEN and verify Trusted Sources.",
+    );
+  }
+}
+
 async function post(url: string, body: unknown): Promise<unknown> {
+  const auth = deploymentAuth(url, { "content-type": "application/json" });
   let response: Response;
   try {
     response = await fetch(url, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      ...auth,
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (err) {
     throw new DeviceFlowError("network_error", `could not reach ${url}: ${(err as Error).message}`);
   }
+  checkDeploymentAccess(response);
   const text = await response.text();
   let parsed: unknown;
   try {
@@ -117,10 +154,12 @@ export async function requestToken(
  * (expired or revoked), which callers treat as "not logged in".
  */
 export async function fetchIdentity(baseUrl: string, token: string): Promise<Identity | null> {
+  const url = `${authBase(baseUrl)}/get-session`;
+  const auth = deploymentAuth(url, { authorization: `Bearer ${token}` });
   let response: Response;
   try {
-    response = await fetch(`${authBase(baseUrl)}/get-session`, {
-      headers: { authorization: `Bearer ${token}` },
+    response = await fetch(url, {
+      ...auth,
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (err) {
@@ -129,6 +168,7 @@ export async function fetchIdentity(baseUrl: string, token: string): Promise<Ide
       `could not reach ${baseUrl}: ${(err as Error).message}`,
     );
   }
+  checkDeploymentAccess(response);
   if (response.status === 401 || response.status === 403) return null;
   if (!response.ok) {
     throw new DeviceFlowError("invalid_response", `HTTP ${response.status} verifying the token`);

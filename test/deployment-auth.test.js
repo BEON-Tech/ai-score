@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { afterEach, it } from "node:test";
+import { fetchIdentity, requestDeviceCode, requestToken } from "../dist/auth/client.js";
+import { send, UnauthorizedError } from "../dist/send.js";
+
+const origin = "https://score.example.org";
+const header = "x-vercel-trusted-oidc-idp-token";
+const payload = { client: { version: "test" } };
+const initial = { ...process.env };
+
+afterEach(() => {
+  for (const key of ["AI_SCORE_VERCEL_OIDC_ORIGIN", "VERCEL_OIDC_TOKEN"]) {
+    if (initial[key] === undefined) delete process.env[key];
+    else process.env[key] = initial[key];
+  }
+});
+
+it("keeps Vercel access separate from AI Score auth through login, identity and upload", async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({
+      path: new URL(url).pathname,
+      headers: new Headers(options.headers),
+      redirect: options.redirect,
+    });
+    return Response.json({
+      device_code: "device",
+      user_code: "code",
+      access_token: "session",
+      user: { id: "1" },
+    });
+  });
+  process.env.VERCEL_OIDC_TOKEN = "short-lived";
+  delete process.env.AI_SCORE_VERCEL_OIDC_ORIGIN;
+  await fetchIdentity(origin, "session");
+  assert.equal(calls.pop().headers.has(header), false);
+
+  process.env.AI_SCORE_VERCEL_OIDC_ORIGIN = origin;
+  await requestDeviceCode(origin);
+  await requestToken(origin, "device");
+  await fetchIdentity(origin, "session");
+  await send(origin + "/api/v1/submissions", payload, "session");
+  assert.deepEqual(
+    calls.map((c) => c.path),
+    [
+      "/api/auth/device/code",
+      "/api/auth/device/token",
+      "/api/auth/get-session",
+      "/api/v1/submissions",
+    ],
+  );
+  for (const { headers, redirect } of calls) {
+    assert.equal(headers.get(header), "short-lived");
+    assert.equal(redirect, "error");
+  }
+  assert.deepEqual(
+    calls.map((c) => c.headers.get("authorization")),
+    [null, null, "Bearer session", "Bearer session"],
+  );
+});
+
+it("refuses other targets and missing credentials before making a request", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("unexpected request"));
+  process.env.AI_SCORE_VERCEL_OIDC_ORIGIN = origin;
+  process.env.VERCEL_OIDC_TOKEN = "short-lived";
+  for (const url of [
+    "http://score.example.org",
+    origin + ".other.org",
+    origin + ":8443",
+    origin + "@other.org",
+  ]) {
+    await assert.rejects(send(url, payload, "session"), /origin/);
+  }
+  delete process.env.VERCEL_OIDC_TOKEN;
+  await assert.rejects(requestDeviceCode(origin), /VERCEL_OIDC_TOKEN/);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+it("does not invalidate the user's session for a deployment login page", async (t) => {
+  process.env.AI_SCORE_VERCEL_OIDC_ORIGIN = origin;
+  process.env.VERCEL_OIDC_TOKEN = "short-lived";
+  const fetch = t.mock.method(
+    globalThis,
+    "fetch",
+    async () => new Response("login", { status: 401 }),
+  );
+  await assert.rejects(send(origin, payload, "session"), /Deployment access denied/);
+  fetch.mock.mockImplementation(async () => Response.json({ error: "expired" }, { status: 401 }));
+  await assert.rejects(send(origin, payload, "session"), UnauthorizedError);
+});
