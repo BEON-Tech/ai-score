@@ -145,8 +145,8 @@ npx @beon-tech/ai-score --dry-run --out report.json # or write it to a file
 ```
 
 `--dry-run` needs no account and touches no network, so it works before you
-ever sign in. This package has zero runtime dependencies, so auditing the
-code means reading `src/` and nothing else.
+ever sign in. The package has no runtime dependencies. Accessing BEON staging
+also uses the Vercel CLI, as described below.
 
 ## Commands and options
 
@@ -160,6 +160,7 @@ whoami              print the account this machine submits as
 ```
 --harness <names>   comma-separated subset: claude-code,codex,copilot-cli,
                     copilot-ide,cursor-cli,cursor-ide
+--staging           use BEON staging and its separate account
 --url <url>         ai-score server (default: $AI_SCORE_URL or
                     https://ai-score.beon.tech)
 --no-browser        print the login URL instead of opening a browser
@@ -178,6 +179,37 @@ whoami              print the account this machine submits as
 | `AI_SCORE_URL`       | default server, same as `--url`               |
 | `XDG_CONFIG_HOME`    | where the token is cached, if set             |
 
+### BEON staging
+
+Use Node 22 or later and a Vercel account with access to the BEON AI Score project.
+Run from any directory. The CLI uses the Vercel CLI on your PATH. If it is missing, npm installs a
+pinned copy in a temporary private folder for the command. No global install,
+project link or environment file is required.
+
+```sh
+npx @beon-tech/ai-score --staging          # sign in if needed, scan and upload
+npx @beon-tech/ai-score login --staging    # sign in without scanning
+npx @beon-tech/ai-score whoami --staging   # check the staging account
+npx @beon-tech/ai-score logout --staging   # forget only the staging session
+```
+
+The first interactive run offers to open Vercel login if needed. For manual
+setup run `npx vercel login`. Approve the AI Score device code in your browser
+with the account you want to test. Later runs reuse that AI Score session.
+Both `--dry-run` and `logout` work offline.
+
+`--staging` always targets `https://ai-score.dev.beon.tech`. It rejects `--url`
+and `--endpoint`, ignores ambient server and token overrides, and requests a
+short-lived project token with `vercel project token`. It never falls back to
+production. Omit the flag for ordinary use.
+
+### Other protected deployments
+
+For a custom deployment protected by Vercel Trusted Sources, set
+`AI_SCORE_VERCEL_OIDC_ORIGIN` to match your `AI_SCORE_URL` HTTPS origin and
+provide a short-lived `VERCEL_OIDC_TOKEN`. The CLI rejects mismatched origins
+and redirects. It never saves the Vercel token.
+
 ## Architecture
 
 ```
@@ -194,6 +226,7 @@ src/
   auth/
     index.ts         login/logout/whoami orchestration and token resolution
     client.ts        the credential chokepoint (device flow + session lookup)
+    staging.ts       Vercel project access for --staging
     store.ts         the token cache, 0600, keyed by server origin
     browser.ts       best-effort browser launch
   summary.ts         human-readable terminal summary
@@ -210,9 +243,9 @@ Design rules:
   that change between versions. Unparseable records are skipped and counted
   (`parseErrors`), never fatal.
 - **Two network chokepoints, with distinct jobs.** `send.ts` is the only file
-  that sends a payload, and it never obtains credentials. `auth/client.ts` is
-  the only file that obtains or presents credentials, and it never sees a
-  payload. Auditing what leaves the machine means reading those two files.
+  that sends a payload. `auth/client.ts` handles device login, session checks
+  and credential headers. For `--staging`, `auth/staging.ts` invokes the Vercel
+  CLI to authenticate the deployment. Neither auth module sees the payload.
 - **The client asserts no identity.** It sends a token; the server decides who
   that is. Nothing in the payload says who you are, which is why provider
   support lives entirely on the server.
