@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
@@ -50,6 +51,18 @@ function execute(cwd: string, env: NodeJS.ProcessEnv, command: string[], login =
   });
 }
 
+// Windows npm installations ship a batch shim alongside a POSIX shell file.
+// Use cmd only for the fixed shim name. A missing native executable produces
+// ENOENT so the same private install path works on every platform.
+export function vercelCommand(dirs: string[], platform = process.platform): string[] {
+  if (platform !== "win32") return ["vercel"];
+  for (const dir of dirs) {
+    if (existsSync(join(dir, "vercel.exe"))) return ["vercel.exe"];
+    if (existsSync(join(dir, "vercel.cmd"))) return ["cmd.exe", "/d", "/c", "vercel.cmd"];
+  }
+  return ["vercel.exe"];
+}
+
 // Use a private project root outside the checkout and shared temp directories.
 // npm exec adds ancestor bin directories to PATH. Instead install without
 // scripts, then launch the pinned entry point with this Node executable.
@@ -63,6 +76,7 @@ export async function stagingToken(prompt: boolean): Promise<string> {
       .split(delimiter)
       .filter((dir) => isAbsolute(dir) && !/(^|[\\/])node_modules[\\/]\.bin[\\/]*$/i.test(dir))
       .join(delimiter);
+    const command = vercelCommand(env[path].split(delimiter).filter(Boolean));
     let installed = false;
     const run = async (login: boolean) => {
       const args = login
@@ -70,7 +84,7 @@ export async function stagingToken(prompt: boolean): Promise<string> {
         : ["project", "token", PROJECT, "--scope", TEAM, "--json", "--non-interactive"];
       if (!installed) {
         try {
-          return await execute(cwd, env, ["vercel", ...args], login);
+          return await execute(cwd, env, [...command, ...args], login);
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
         }

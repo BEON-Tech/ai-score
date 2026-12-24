@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, it } from "node:test";
 import { fetchIdentity, requestDeviceCode, requestToken } from "../dist/auth/client.js";
-import { requestProjectToken } from "../dist/auth/staging.js";
+import { requestProjectToken, vercelCommand } from "../dist/auth/staging.js";
 import { childEnvironment } from "../dist/util.js";
 import { send, UnauthorizedError } from "../dist/send.js";
 
@@ -181,3 +181,18 @@ echo 'console.error(JSON.stringify({reason:"network_error",message:"private-outp
     }
   },
 );
+
+it("selects Windows Vercel shims without launching the POSIX wrapper", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ai-score-tools-"));
+  try {
+    assert.deepEqual(vercelCommand([], "win32"), ["vercel.exe"]);
+    writeFileSync(join(dir, "vercel"), "");
+    writeFileSync(join(dir, "vercel.cmd"), "");
+    assert.deepEqual(vercelCommand([dir], "win32"), ["cmd.exe", "/d", "/c", "vercel.cmd"]);
+    assert.deepEqual(vercelCommand([dir], "linux"), ["vercel"]);
+    writeFileSync(join(dir, "vercel.exe"), "");
+    assert.deepEqual(vercelCommand([dir], "win32"), ["vercel.exe"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
