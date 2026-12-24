@@ -182,8 +182,9 @@ whoami              print the account this machine submits as
 ### BEON staging
 
 Use Node 22 or later and a Vercel account with access to the BEON AI Score project.
-Run from any directory. The CLI uses the Vercel CLI on your PATH or runs it
-through npx. No project link or environment file is required.
+Run from any directory. The CLI uses the Vercel CLI on your PATH. If it is missing, npm installs a
+pinned copy in a temporary private folder for the command. No global install,
+project link or environment file is required.
 
 ```sh
 npx @beon-tech/ai-score --staging          # sign in if needed, scan and upload

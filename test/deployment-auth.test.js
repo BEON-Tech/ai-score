@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, it } from "node:test";
 import { fetchIdentity, requestDeviceCode, requestToken } from "../dist/auth/client.js";
-import { stagingToken } from "../dist/auth/staging.js";
+import { requestProjectToken } from "../dist/auth/staging.js";
 import { childEnvironment } from "../dist/util.js";
 import { send, UnauthorizedError } from "../dist/send.js";
 
@@ -119,7 +119,7 @@ it("offers Vercel login once and retries project access after confirmation", asy
     if (calls.length === 1) throw new Error("missing session");
     return login ? "" : JSON.stringify({ token: "header.body.signature" });
   };
-  const token = await stagingToken(true, run, async () => true);
+  const token = await requestProjectToken(true, run, async () => true);
   assert.equal(token, "header.body.signature");
   assert.deepEqual(calls, ["token", "login", "token"]);
 });
@@ -133,7 +133,7 @@ it("never logs in silently or discloses Vercel output when access fails", async 
     };
     let asked = false;
     await assert.rejects(
-      stagingToken(interactive, run, async () => {
+      requestProjectToken(interactive, run, async () => {
         asked = true;
         return false;
       }),
@@ -149,20 +149,20 @@ it("never logs in silently or discloses Vercel output when access fails", async 
 });
 
 it(
-  "runs the npx fallback in a private npm root and cleans it up after a network failure",
+  "isolates the temporary Vercel install and handles network errors on stderr",
   { skip: process.platform === "win32" },
   () => {
     const home = mkdtempSync(join(tmpdir(), "ai-score-home-"));
     try {
       // Only this stub is on PATH. Never invoke the real CLI or request a credential.
       writeFileSync(
-        join(home, "npx"),
+        join(home, "npm"),
         `#!/bin/sh
 set -eu
 [ "$PWD/.." -ef "$HOME" ] && [ -f package.json ] || exit 2
-[ "$1" = "--yes" ] && [ "$2" = "--ignore-scripts" ] || exit 3
-echo '{"reason":"network_error","message":"private-output"}'
-exit 1
+[ "$1" = "install" ] && [ "$2" = "--ignore-scripts" ] || exit 3
+/bin/mkdir -p node_modules/vercel/dist
+echo 'console.error(JSON.stringify({reason:"network_error",message:"private-output"})); process.exit(1)' > node_modules/vercel/dist/vc.js
 `,
         { mode: 0o700 },
       );
@@ -175,7 +175,7 @@ exit 1
       assert.equal(result.status, 1);
       assert.match(result.stderr, /Could not reach Vercel/);
       assert.doesNotMatch(result.stderr, /private-output/);
-      assert.deepEqual(readdirSync(home), ["npx"]);
+      assert.deepEqual(readdirSync(home), ["npm"]);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
