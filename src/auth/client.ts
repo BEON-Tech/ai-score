@@ -55,7 +55,7 @@ export function checkDeploymentAccess(response: Response): void {
       !response.headers.get("content-type")?.includes("application/json"))
   ) {
     throw new Error(
-      "Deployment access denied. Refresh VERCEL_OIDC_TOKEN and verify Trusted Sources.",
+      "Deployment access denied. Check your Vercel login and project access, then retry.",
     );
   }
 }

@@ -60,6 +60,7 @@ you sign in as.
 Options
   --harness <names>   comma-separated subset: claude-code,codex,copilot-cli,
                       copilot-ide,cursor-cli,cursor-ide
+  --staging           use BEON staging with your Vercel login
   --url <url>         ai-score server (default: $AI_SCORE_URL or
                       ${DEFAULT_BASE_URL})
   --no-browser        never open a browser — print login and report URLs only
@@ -100,6 +101,7 @@ async function main(): Promise<void> {
     allowPositionals: true,
     options: {
       harness: { type: "string", multiple: true },
+      staging: { type: "boolean", default: false },
       url: { type: "string" },
       endpoint: { type: "string" },
       out: { type: "string" },
@@ -134,15 +136,36 @@ async function main(): Promise<void> {
     throw new Error(`unknown command "${command}" — valid commands: ${COMMANDS.join(", ")}`);
   }
 
-  const target = resolveTarget(values.endpoint, values.url);
+  const target = resolveTarget(values.endpoint, values.url, values.staging);
   const auth: AuthContext = {
     baseUrl: target.baseUrl,
     noBrowser: values["no-browser"],
     beon: values.beon,
+    staging: values.staging,
     log: (message) => process.stderr.write(`${message}\n`),
   };
 
+  if (values.staging) {
+    auth.log(c.bold(c.warn(`  STAGING  ${target.baseUrl}`)));
+    // A CI token or ambient project token may belong to production. Staging
+    // always uses its own cached AI Score account and Vercel project.
+    delete process.env[TOKEN_ENV_VAR];
+    delete process.env.VERCEL_OIDC_TOKEN;
+    process.env.AI_SCORE_VERCEL_OIDC_ORIGIN = target.baseUrl;
+    if (command && values["dry-run"]) throw new Error("--dry-run is only for scans");
+  }
+  async function ensureDeploymentAccess() {
+    if (!values.staging) return;
+    const { stagingToken } = await import("./auth/staging.js");
+    process.env.VERCEL_OIDC_TOKEN = await stagingToken(
+      Boolean(process.stdin.isTTY && process.stderr.isTTY && !auth.noBrowser && !values.yes),
+    );
+  }
+
   if (command) {
+    if (command === "login" || (command === "whoami" && cached(auth.baseUrl, auth.beon))) {
+      await ensureDeploymentAccess();
+    }
     await runCommand(command as Command, auth);
     return;
   }
@@ -166,6 +189,15 @@ async function main(): Promise<void> {
     }
   }
   const selected = requested ? adapters.filter((a) => requested.includes(a.harness)) : adapters;
+
+  // Check staging access before a potentially long scan. Production keeps its
+  // usual post-scan login, and a dry run never invokes Vercel or AI Score.
+  const session = { ...auth, allowLogin: Boolean(process.stdin.isTTY) };
+  let stagingSession: string | undefined;
+  if (values.staging && !values["dry-run"]) {
+    await ensureDeploymentAccess();
+    stagingSession = await resolveToken(session);
+  }
 
   const now = new Date();
   const since = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
@@ -276,8 +308,6 @@ async function main(): Promise<void> {
     process.stdout.write(`${json}\n`);
   }
 
-  // Everything past here touches the network. --dry-run must return first so it
-  // stays usable with no token and no TTY (CI's smoke test relies on this).
   if (values["dry-run"]) {
     process.stderr.write(`  ${c.faint("dry run — nothing was uploaded.")}\n\n`);
     return;
@@ -285,7 +315,7 @@ async function main(): Promise<void> {
 
   // Login needs no stdin, but it does need someone watching the terminal;
   // blocking a CI job for ten minutes is worse than failing fast.
-  const token = await resolveToken({ ...auth, allowLogin: Boolean(process.stdin.isTTY) });
+  const token = stagingSession ?? (await resolveToken(session));
 
   try {
     const { status, result } = await send(target.submissionsUrl, payload, token);
@@ -302,7 +332,7 @@ async function main(): Promise<void> {
     } else process.stderr.write(renderUploaded(status, result.id, result.url));
     // Only when the BEON login sent it: an AI_SCORE_TOKEN override wins for
     // both flavours, and that token may well not be a BEONer's.
-    if (values.beon && !envToken()) {
+    if (values.beon && !values.staging && !envToken()) {
       process.stderr.write(
         `  ${c.faint("⌐")} ${c.muted("This run will show in AI Coding Pulse within a few minutes.")}\n\n`,
       );
@@ -336,7 +366,7 @@ async function main(): Promise<void> {
       // Drop the dead token so the next run does not repeat this failure.
       invalidate(target.baseUrl, values.beon);
       throw new Error(
-        `${err.message}\nyour session is no longer valid — run '${loginCommand(values.beon)}'`,
+        `${err.message}\nyour session is no longer valid — run '${loginCommand(values.beon, values.staging)}'`,
       );
     }
     throw err;
@@ -365,7 +395,9 @@ async function runCommand(command: Command, auth: AuthContext): Promise<void> {
     case "whoami": {
       const identity = await whoami(auth.baseUrl, auth.beon);
       if (!identity) {
-        auth.log(`not signed in to ${auth.baseUrl} — run '${loginCommand(auth.beon)}'.`);
+        auth.log(
+          `not signed in to ${auth.baseUrl} — run '${loginCommand(auth.beon, auth.staging)}'.`,
+        );
         process.exitCode = 1;
         return;
       }

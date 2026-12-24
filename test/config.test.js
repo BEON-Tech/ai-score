@@ -15,6 +15,17 @@ describe("resolveTarget", () => {
     assert.equal(target.submissionsUrl, `${DEFAULT_BASE_URL}/api/v1/submissions`);
   });
 
+  it("pins staging independently of ambient URLs and rejects conflicting flags", () => {
+    process.env.AI_SCORE_URL = DEFAULT_BASE_URL;
+    process.env.AI_SCORE_ENDPOINT = "https://other.example.org/submit";
+    assert.deepEqual(resolveTarget(undefined, undefined, true), {
+      baseUrl: "https://ai-score.dev.beon.tech",
+      submissionsUrl: "https://ai-score.dev.beon.tech/api/v1/submissions",
+    });
+    assert.throws(() => resolveTarget(DEFAULT_BASE_URL, undefined, true), /--endpoint/);
+    assert.throws(() => resolveTarget(undefined, DEFAULT_BASE_URL, true), /--url/);
+  });
+
   it("derives both URLs from --url", () => {
     const target = resolveTarget(undefined, "http://localhost:3000");
     assert.equal(target.baseUrl, "http://localhost:3000");

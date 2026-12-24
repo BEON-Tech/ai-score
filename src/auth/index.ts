@@ -39,6 +39,7 @@ export interface AuthContext {
    * can keep a personal GitHub login on the same machine.
    */
   beon?: boolean;
+  staging?: boolean;
   log: (message: string) => void;
 }
 
@@ -63,10 +64,14 @@ export function credentialKey(baseUrl: string, beon = false): string {
 export const INVOKED_AS_ENV_VAR = "AI_SCORE_INVOKED_AS";
 
 /** The login command to suggest, matching the flavour in use. */
-export function loginCommand(beon = false): string {
+export function loginCommand(beon = false, staging = false): string {
   const invokedAs = process.env[INVOKED_AS_ENV_VAR];
-  if (invokedAs) return `${invokedAs} login`;
-  return beon ? "ai-score login --beon" : "ai-score login";
+  const command = invokedAs
+    ? `${invokedAs} login`
+    : beon
+      ? "ai-score login --beon"
+      : "ai-score login";
+  return staging ? command + " --staging" : command;
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -193,6 +198,7 @@ export async function resolveToken(ctx: AuthContext & { allowLogin: boolean }): 
   if (existing) return existing.token;
 
   if (!ctx.allowLogin) {
+    if (ctx.staging) throw new Error(`not signed in — run \`${loginCommand(ctx.beon, true)}\``);
     throw new Error(
       `not signed in — run \`${loginCommand(ctx.beon)}\`, or set ${TOKEN_ENV_VAR} for non-interactive use`,
     );

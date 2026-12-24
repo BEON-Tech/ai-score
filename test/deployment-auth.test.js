@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, it } from "node:test";
 import { fetchIdentity, requestDeviceCode, requestToken } from "../dist/auth/client.js";
+import { stagingToken } from "../dist/auth/staging.js";
 import { childEnvironment } from "../dist/util.js";
 import { send, UnauthorizedError } from "../dist/send.js";
 
@@ -104,4 +105,40 @@ it("keeps credentials out of Git and browser environments without mutating the c
   const protectedEnv = childEnvironment({ ...env, AI_SCORE_VERCEL_OIDC_ORIGIN: origin });
   assert.deepEqual(protectedEnv, { Path: env.Path, HOME: env.HOME });
   assert.equal(env.VERCEL_OIDC_TOKEN, "private");
+});
+
+it("offers Vercel login once and retries project access after confirmation", async () => {
+  const calls = [];
+  const run = async (login) => {
+    calls.push(login ? "login" : "token");
+    if (calls.length === 1) throw new Error("missing session");
+    return login ? "" : JSON.stringify({ token: "header.body.signature" });
+  };
+  const token = await stagingToken(true, run, async () => true);
+  assert.equal(token, "header.body.signature");
+  assert.deepEqual(calls, ["token", "login", "token"]);
+});
+
+it("never logs in silently or discloses Vercel output when access fails", async () => {
+  for (const interactive of [false, true]) {
+    const calls = [];
+    const run = async (login) => {
+      calls.push(login);
+      return "private-output";
+    };
+    let asked = false;
+    await assert.rejects(
+      stagingToken(interactive, run, async () => {
+        asked = true;
+        return false;
+      }),
+      (err) => {
+        assert.match(err.message, /npx vercel login/);
+        assert.doesNotMatch(err.message, /private-output/);
+        return true;
+      },
+    );
+    assert.deepEqual(calls, [false]);
+    assert.equal(asked, interactive);
+  }
 });
