@@ -8,6 +8,7 @@ import {
   home,
   type JsonlLine,
   jsonlRecords,
+  mergeByTimestamp,
   newSessionRecord,
   PromptGauge,
   toIso,
@@ -47,33 +48,6 @@ async function nestedProjectRoots(dir: string, depth: number): Promise<string[]>
     else if (depth > 0) out.push(...(await nestedProjectRoots(join(dir, entry.name), depth - 1)));
   }
   return out;
-}
-
-/**
- * Time-ordered merge of transcripts that are each already in time order. The
- * earliest stream wins ties and a record without a timestamp inherits its
- * predecessor's, so within one file the original order always survives.
- */
-async function* mergeByTimestamp(streams: AsyncGenerator<JsonlLine>[]): AsyncGenerator<JsonlLine> {
-  const heads = await Promise.all(
-    streams.map(async (stream) => ({ stream, next: await stream.next(), ts: -Infinity })),
-  );
-  const stamp = (head: (typeof heads)[number]) => {
-    if (head.next.done || !head.next.value.ok) return;
-    const ts = toMs((head.next.value.value as any)?.timestamp);
-    if (ts !== null) head.ts = ts;
-  };
-  heads.forEach(stamp);
-  for (;;) {
-    let pick: (typeof heads)[number] | null = null;
-    for (const head of heads) {
-      if (!head.next.done && (pick === null || head.ts < pick.ts)) pick = head;
-    }
-    if (pick === null || pick.next.done) return;
-    yield pick.next.value;
-    pick.next = await pick.stream.next();
-    stamp(pick);
-  }
 }
 
 /**

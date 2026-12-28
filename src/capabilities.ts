@@ -138,4 +138,28 @@ export const CAPABILITIES: Record<HarnessName, HarnessCapabilities> = {
     promptWords: "measured",
     repromptedPrompts: "measured",
   },
+  antigravity: {
+    // No native diff summary: sizes are implied by the edit tools' arguments
+    // and banked only when the paired result succeeds.
+    filesChanged: "estimated",
+    additions: "estimated",
+    deletions: "estimated",
+    prLinks: "unobservable",
+    distinctGitBranches: "unobservable",
+    costUsd: "unobservable",
+    // Cache reads per request; the transcript has no cache-write count.
+    cacheTokens: "measured",
+    longestTurnMs: "estimated",
+    toolErrors: "measured",
+    toolDenials: "measured",
+    // A step cancelled mid-run is recorded; whether a reply cancelled before
+    // it called a tool always leaves a trace is not established.
+    interruptions: "estimated",
+    checkVerdicts: "measured",
+    localCommits: "measured",
+    compactions: "unobservable",
+    peakContextTokens: "measured",
+    promptWords: "measured",
+    repromptedPrompts: "measured",
+  },
 };

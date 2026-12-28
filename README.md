@@ -40,6 +40,7 @@ npx @beon-tech/beoner-ai-score       # sign in with BEON Google if needed, scan,
 | Copilot (VS Code) | VS Code's `workspaceStorage/*/chatSessions/*.json` (stable + Insiders)          |
 | Cursor CLI        | `~/.cursor/chats/**/store.db` (`node:sqlite`)                                   |
 | Cursor (app)      | Cursor's `globalStorage/state.vscdb` and `workspaceStorage` (`node:sqlite`)     |
+| Antigravity       | `~/.gemini/antigravity*/brain/*/.system_generated/logs/` (CLI, app and IDE)     |
 
 Sources marked `node:sqlite` need Node ≥ 22.5; on older Node those harnesses
 report a `skippedReason` and the rest of the scan proceeds.
@@ -73,6 +74,16 @@ event, so a session that crashed or is still open reports an empty usage
 bucket. VS Code's chat files store prompt/completion token counts but almost
 never cache reads, and no tool exit codes at all — a command's outcome there
 is only as knowable as the persisted result details make it.
+
+Google Antigravity is the opposite case: its CLI (`agy`), desktop app and IDE
+run the same engine and write the same transcripts, the last two into the same
+folder, so all three report as one harness, `antigravity`. The transcript does
+not name the project folder; that comes from Antigravity's
+`conversation_summaries.db` (`node:sqlite`) or, for the CLI, its
+`history.jsonl`. On older Node, app and IDE sessions still count but carry no
+project. A subagent runs as its own conversation and is merged back into the
+one that started it. Conversations from versions that kept no transcript are
+not read.
 
 Harness data is read-only — the CLI never modifies it. The one thing it writes
 outside of `--out` is your access token, cached in
@@ -159,7 +170,7 @@ whoami              print the account this machine submits as
 
 ```
 --harness <names>   comma-separated subset: claude-code,codex,copilot-cli,
-                    copilot-ide,cursor-cli,cursor-ide
+                    copilot-ide,cursor-cli,cursor-ide,antigravity
 --staging           use BEON staging and its separate account
 --url <url>         ai-score server (default: $AI_SCORE_URL or
                     https://ai-score.beon.tech)
@@ -223,6 +234,7 @@ src/
     codex.ts         on-disk format into the common SessionRecord shape
     cursor-cli.ts
     cursor-ide.ts
+    antigravity.ts
   auth/
     index.ts         login/logout/whoami orchestration and token resolution
     client.ts        the credential chokepoint (device flow + session lookup)

@@ -1,0 +1,10 @@
+{
+  "conversationId": "aaaaaaaa-0000-4000-8000-000000000002",
+  "subagentDescriptor": {
+    "typeName": "self",
+    "role": "Math Function Implementer"
+  },
+  "state": "SUBAGENT_STATE_ALIVE",
+  "spawnStepIndex": 43,
+  "workspaceUris": ["file:///repo"]
+}

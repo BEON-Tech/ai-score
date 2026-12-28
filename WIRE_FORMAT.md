@@ -98,18 +98,18 @@ Older clients omit this field. The workflow object retains its v5 shape.
 
 ## `HarnessReport`
 
-| Field              | Type                                                                                       | Meaning                                                                       |
-| ------------------ | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
-| `harness`          | `claude-code` \| `codex` \| `copilot-cli` \| `copilot-ide` \| `cursor-cli` \| `cursor-ide` |                                                                               |
-| `detected`         | boolean                                                                                    | whether the harness's data directory exists                                   |
-| `dataPath`         | string                                                                                     | fixed, well-known location that was scanned (e.g. `~/.claude/projects`)       |
-| `latestVersion`    | string \| null                                                                             | most recent harness version seen in the data                                  |
-| `sessionsScanned`  | number                                                                                     | sessions on disk (all time)                                                   |
-| `sessionsIncluded` | number                                                                                     | sessions inside the window                                                    |
-| `parseErrors`      | number                                                                                     | records that failed to parse and were skipped                                 |
-| `skippedReason`    | string \| null                                                                             | why a detected harness produced no data (e.g. Node too old for `node:sqlite`) |
-| `capabilities`     | object                                                                                     | what this adapter can observe, per signal — see below                         |
-| `sessions`         | `SessionRecord[]`                                                                          |                                                                               |
+| Field              | Type                                                                                                        | Meaning                                                                       |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `harness`          | `claude-code` \| `codex` \| `copilot-cli` \| `copilot-ide` \| `cursor-cli` \| `cursor-ide` \| `antigravity` |                                                                               |
+| `detected`         | boolean                                                                                                     | whether the harness's data directory exists                                   |
+| `dataPath`         | string                                                                                                      | fixed, well-known location that was scanned (e.g. `~/.claude/projects`)       |
+| `latestVersion`    | string \| null                                                                                              | most recent harness version seen in the data                                  |
+| `sessionsScanned`  | number                                                                                                      | sessions on disk (all time)                                                   |
+| `sessionsIncluded` | number                                                                                                      | sessions inside the window                                                    |
+| `parseErrors`      | number                                                                                                      | records that failed to parse and were skipped                                 |
+| `skippedReason`    | string \| null                                                                                              | why a detected harness produced no data (e.g. Node too old for `node:sqlite`) |
+| `capabilities`     | object                                                                                                      | what this adapter can observe, per signal — see below                         |
+| `sessions`         | `SessionRecord[]`                                                                                           |                                                                               |
 
 ### `capabilities`
 
@@ -247,6 +247,9 @@ Values are numbers, booleans, or arrays of harness-defined enum values.
 - **cursor-cli**: `modes`, `models`, `mcpCalls`, `reasoningBlocks`
 - **cursor-ide**: `modes` (`agent`, `chat`, `plan`), `models`, `mcpCalls`,
   `maxMode`, `isAgentic`, `billedRequests`, `thinkingBlocks`
+- **antigravity**: `models`, `mcpCalls`, `subagentRuns`, `peakContextTokens`
+  (max per-request prompt tokens — absent, not zero, when no request recorded
+  its tokens)
 
 ## Cursor
 
@@ -281,6 +284,30 @@ Two consequences worth stating plainly:
 
 Nothing from Cursor's `~/.cursor/ai-tracking` database — which stores commit
 messages, file paths and conversation summaries — is read at all.
+
+## Antigravity
+
+The CLI, the desktop app and the IDE share one harness because they share one
+engine, one transcript format and, for the last two, one folder. What to know
+when reading its sessions:
+
+- **`models`**: `input` excludes cached tokens (like Claude Code, unlike
+  Codex), `output` includes thinking tokens, and neither cache writes nor
+  reasoning are split out, so both stay `0`.
+- **`counts.toolDenials`** covers a refusal by the engineer and one by a deny
+  rule; the transcript records both the same way. A denied call never ran, so
+  it is not a tool error.
+- **`counts.interruptions`** is one per turn in which a step was cancelled.
+- **Background commands** settle on the exit code of their completion message.
+  One that never reported back stays `unknown`.
+- **`projectId`** is the hash of the conversation's first workspace folder, or
+  the literal `unknown` for one started without a project. `localCommits`
+  still works there: the edited files' paths name their repository.
+- **Prompt counts** cover only what the engineer typed, not the metadata
+  Antigravity appends to each message.
+
+`conversation_summaries.db` is opened read-only, for the workspace folder and
+the parent conversation. Its titles and previews are never used.
 
 ## Windowing
 
