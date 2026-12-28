@@ -59,7 +59,7 @@ you sign in as.
 
 Options
   --harness <names>   comma-separated subset: claude-code,codex,copilot-cli,
-                      copilot-ide,cursor-cli,cursor-ide
+                      copilot-ide,cursor-cli,cursor-ide,antigravity
   --staging           use BEON staging with your Vercel login
   --url <url>         ai-score server (default: $AI_SCORE_URL or
                       ${DEFAULT_BASE_URL})

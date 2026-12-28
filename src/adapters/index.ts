@@ -1,4 +1,5 @@
 import type { Adapter } from "../types.js";
+import { antigravity } from "./antigravity.js";
 import { claudeCode } from "./claude-code.js";
 import { codex } from "./codex.js";
 import { copilotCli } from "./copilot-cli.js";
@@ -13,4 +14,5 @@ export const adapters: Adapter[] = [
   copilotIde,
   cursorCli,
   cursorIde,
+  antigravity,
 ];

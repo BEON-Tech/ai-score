@@ -6,6 +6,7 @@
  * blurred row.
  */
 export type HarnessName =
+  | "antigravity"
   | "claude-code"
   | "codex"
   | "copilot-cli"
