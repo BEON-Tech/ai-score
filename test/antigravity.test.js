@@ -127,7 +127,7 @@ describe("antigravity / recorded conversations", () => {
 
   it("counts MCP calls, denials and failures from the recorded steps", async () => {
     const s = byId(await collectFrom(FIXTURES, ctx), CLI);
-    assert.equal(s.tools["mcp:lookup_ticket"], 1);
+    assert.equal(s.tools["mcp"], 1);
     assert.equal(s.flags.mcpCalls, 1);
     assert.equal(s.counts.toolDenials, 1);
     // The first test run, and git refused twice by the sandbox.
@@ -160,7 +160,17 @@ describe("antigravity / recorded conversations", () => {
   it("puts no prompt, path, command or output in the session", async () => {
     const report = await collectFrom(FIXTURES, ctx);
     const wire = JSON.stringify(report.sessions);
-    for (const text of ["/repo", "math.js", "npm test", "curl", "neg", "T-1", "fxecho", "/Users"]) {
+    for (const text of [
+      "/repo",
+      "math.js",
+      "npm test",
+      "curl",
+      "neg",
+      "T-1",
+      "fxecho",
+      "lookup_ticket",
+      "/Users",
+    ]) {
       assert.ok(!wire.includes(text), `leaked ${text}`);
     }
   });

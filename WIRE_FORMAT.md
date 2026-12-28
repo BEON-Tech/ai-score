@@ -303,6 +303,8 @@ when reading its sessions:
 - **`projectId`** is the hash of the conversation's first workspace folder, or
   the literal `unknown` for one started without a project. `localCommits`
   still works there: the edited files' paths name their repository.
+- **MCP calls** appear in `tools` as `mcp`, without the tool's name: here the
+  name is an argument the model writes, not one of the harness's own tools.
 - **Prompt counts** cover only what the engineer typed, not the metadata
   Antigravity appends to each message.
 

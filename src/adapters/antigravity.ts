@@ -304,16 +304,20 @@ export async function parseSession(
           );
         }
         const isMcp = call.name === "call_mcp_tool";
-        const name = isMcp
-          ? `mcp:${typeof args.ToolName === "string" ? args.ToolName : "unknown"}`
-          : call.name;
+        // The MCP tool's name is an argument the model wrote, so it can hold
+        // anything. It helps classify the call here but is never reported.
+        const name = isMcp ? "mcp" : call.name;
         if (isMcp || name.startsWith("mcp_")) mcpCalls++;
         if (SUBAGENT_TOOLS.has(name)) subagentRuns++;
         s.counts.toolCalls++;
         s.tools[name] = (s.tools[name] ?? 0) + 1;
         if (isMain) turnTools++;
         const callId = `call-${calls++}`;
-        const known = name.startsWith("browser_") ? "webfetch" : (CLASSIFIER_NAMES[name] ?? name);
+        const known = isMcp
+          ? `mcp:${typeof args.ToolName === "string" ? args.ToolName : "unknown"}`
+          : name.startsWith("browser_")
+            ? "webfetch"
+            : (CLASSIFIER_NAMES[name] ?? name);
         workflow.toolCall(known, classifierInput(args), callId);
         pending[stream].push({ callId, tool: name });
       }
